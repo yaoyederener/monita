@@ -20,8 +20,11 @@ import urllib.request
 NAMES = "0xbc408e9d7350967e7247c917a086cb4ece0ed988"
 DEAD = "0x000000000000000000000000000000000000dead"
 T_XFER = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
-SITE = "https://ailgns.dev/api/burn-order"
-OWNED = "https://ailgns.dev/api/name-owned?a="
+HOST = os.environ.get("SITE_HOST") or "ailgns.dev"  # 服务器常驻版设 ailgnsotc.com：直接走 Cloudflare，不绕香港中转（和 reg_bot 一样）
+SITE = f"https://{HOST}/api/burn-order"
+OWNED = f"https://{HOST}/api/name-owned?a="
+STOP = [False]  # 常驻版收到停机信号时置 True：这一批发完就停（reg_daemon.py 设）
+NODE_OK = "/run/anubis-rpc-ok"
 CHAIN_ID = 6714
 BATCH = 50          # 一批发 50 笔
 RUN_SECONDS = 150   # 一轮最多干 150 秒（整个定时任务 10 分钟上限，后面还有别的步骤）
@@ -78,13 +81,15 @@ def http(url, body=None):
 
 def rpc_batch(calls):
     """一次请求发一串 [(method, params)]，按顺序返回结果；单条出错的位置是 None。"""
-    from ailgns_lp_monitor import RPCS
+    from ailgns_lp_monitor import RPCS, LOCAL_RPCS, _LOCAL_DOWN
     body = [{"jsonrpc": "2.0", "id": i, "method": m, "params": p} for i, (m, p) in enumerate(calls)]
+    urls = [u for u in RPCS if u not in LOCAL_RPCS or not _LOCAL_DOWN[0]]  # 本机节点刚连不上过就先绕开它（和 rpc() 一样，独立审查 2026-11-29）
     last = None
     for attempt in range(4):
         try:
-            req = urllib.request.Request(RPCS[attempt % len(RPCS)], json.dumps(body).encode(), {"Content-Type": "application/json", "User-Agent": "ailgns-monitor"})
-            r = json.load(urllib.request.urlopen(req, timeout=60))
+            url = urls[attempt % len(urls)]
+            req = urllib.request.Request(url, json.dumps(body).encode(), {"Content-Type": "application/json", "User-Agent": "ailgns-monitor"})
+            r = json.load(urllib.request.urlopen(req, timeout=10 if url in LOCAL_RPCS else 60))
             if not isinstance(r, list):
                 raise RuntimeError(str(r)[:200])
             by = {x.get("id"): x for x in r}
@@ -102,17 +107,30 @@ def main():
     args = ap.parse_args()
     if args.selftest:
         return selftest()
-    dry = args.dry_run
+    run(dry=args.dry_run)
+
+
+def run(dry=False):
+    """做一轮代烧（GitHub 上每 5 分钟一次；2026-11-29 起常驻在服务器上，reg_daemon.py 每分钟调一次、网站有新委托时马上调）"""
     from eth_account import Account
     from eth_account.messages import encode_defunct
     from chains import rpc
-    key = os.environ.get("BACKUP_KEY")
+    key = os.environ.get("BACKUP_KEY") or os.environ.get("FEEDBACK_KEY")  # 服务器常驻版用后台口令 FEEDBACK_KEY（2026-11-29，站长手上没有 BACKUP_KEY 原值；网站两个都认）
     acct = Account.from_key(os.environ["REG_KEY"]) if os.environ.get("REG_KEY") else None
     if not key or not acct:
-        print("缺 REG_KEY / BACKUP_KEY，跳过")
+        print("缺 REG_KEY / 口令（BACKUP_KEY 或 FEEDBACK_KEY），跳过")
         return
     me = acct.address.lower()
-    orders = http(f"{SITE}?key={key}").get("list") or []
+    if os.environ.get("ANUBIS_RPC"):  # 常驻版只连本机节点：节点落后就先不烧（和 reg_bot.node_ok 一样）
+        try:
+            fresh = time.time() - os.path.getmtime(NODE_OK) < 120
+        except OSError:
+            fresh = False
+        if not fresh:
+            print("⏸ 本机链节点没跟上，这轮不烧")
+            return
+    import urllib.parse
+    orders = http(f"{SITE}?key={urllib.parse.quote(key, safe='')}").get("list") or []  # 口令编码后再放进网址
     if not orders:
         print("没有代烧待办")
         return
@@ -173,8 +191,8 @@ def main():
             ok = fail = 0
             from eth_utils import to_checksum_address
             for i in range(0, len(todo), BATCH):
-                if time.time() - t0 > RUN_SECONDS:
-                    print("  ⏱ 这轮时间到，下轮接着烧"); break
+                if time.time() - t0 > RUN_SECONDS or STOP[0]:
+                    print("  ⏱ 这轮先烧到这里，下轮接着烧"); break
                 grp = todo[i:i + BATCH]
                 nonce = int(rpc("anubis", "eth_getTransactionCount", [acct.address, "pending"]), 16)
                 raws = []
@@ -201,7 +219,7 @@ def main():
             say(done=min(n, total), fail=fail, **({"state": "done"} if total >= n else {"note": "机器人正在烧，每 5 分钟一轮"}))
         except Exception as e:
             print(f"  ❌ 出错，这轮跳过：{e}")
-        if time.time() - t0 > RUN_SECONDS:
+        if time.time() - t0 > RUN_SECONDS or STOP[0]:
             break
 
 
