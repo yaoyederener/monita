@@ -17,6 +17,8 @@ jobs:
           PYTHONUNBUFFERED: "1"
         run: python -u reg_test.py
       - name: Bot side - process the order
+        # 2026-11-29 代注册机器人搬到服务器常驻后，这一步不再在 GitHub 上跑（同一个钱包不能两边同时发交易）：上一步下的测试单由服务器上的机器人去做
+        if: false  # REG_ON_SERVER
         env:
           REG_KEY: ${{ secrets.REG_KEY }}
           BACKUP_KEY: ${{ secrets.BACKUP_KEY }}

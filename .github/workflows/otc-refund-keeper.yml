@@ -99,6 +99,10 @@ jobs:
   #   原来排在 5 分钟任务里，客户下单后最长要等 5 分钟才开始注册。现在这个任务一起来先跑一遍代烧，然后 4 分钟里每 5 秒看一次有没有新的代注册委托（2026-11-28 从 10 秒改成 5 秒）。
   #   两个机器人共用同一个钱包（REG_KEY），所以放在同一个任务里一前一后跑，绝不并行；同一时间只允许一个 reg 任务（concurrency）。
   reg:
+    # 站长 2026-11-29「开始做」：代注册 + 代烧机器人搬到新加坡服务器 5.223.53.54 常驻（reg_daemon.py，systemd 服务 regbot）。
+    #   两边用同一个钱包，绝不能同时跑，所以这里关掉（下面那一整行）。服务器上的 regbot-setkey 启动前会先确认这一行在、老版本的任务也都跑完了。
+    #   要切回 GitHub：先在服务器上 systemctl disable --now regbot（它会先把手上这一小批做完），再删掉下面「if: false  # REG_ON_SERVER」这一整行
+    if: false  # REG_ON_SERVER：代注册已搬到服务器常驻，这里不跑
     runs-on: ubuntu-latest
     timeout-minutes: 15
     concurrency:
