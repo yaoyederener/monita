@@ -68,6 +68,16 @@ location = /regbot/kick {
     proxy_read_timeout 5s;
     access_log off;
 }
+# 客户页面问进度（只读，经网站 /api/reg-status 转过来）：机器人自己记的，实时，不等网站数据库同步（站长 2026-11-29「还有点慢呀」）
+location = /regbot/status {
+    limit_req zone=rpc_ip burst=50 nodelay;
+    proxy_pass http://127.0.0.1:8790/status$is_args$args;
+    proxy_pass_request_headers off;
+    proxy_pass_request_body off;
+    proxy_connect_timeout 2s;
+    proxy_read_timeout 5s;
+    access_log off;
+}
 NG
   if ! grep -q "regbot-kick.conf" "$C"; then
     sed -i 's#^    location / { return 404; }#    include /etc/nginx/snippets/regbot-kick.conf;\n    location / { return 404; }#' "$C"

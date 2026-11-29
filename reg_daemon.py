@@ -19,6 +19,7 @@ os.environ.setdefault("REG_INFLIGHT", "/var/lib/regbot/inflight.json")  # 「收
 os.environ.setdefault("SITE_HOST", "ailgnsotc.com")  # 直接走 Cloudflare，不绕香港中转，口令也不进香港机日志
 
 import contextlib
+import json
 import queue
 import re
 import signal
@@ -39,6 +40,27 @@ ID_RE = re.compile(r"[0-9a-z]{10,16}")  # 网站的委托编号 = 下单时间�
 MAX_IDS, TRIES, BURN_GAP = 20, 2, 15
 kicks = queue.Queue(maxsize=200)
 seen = {}  # 收到过的编号 → 时间（10 分钟内同一个编号只认一次）
+# 每张委托现在做到哪了（reg_bot.hook 报进来）：客户页面经网站 /api/reg-status → /regbot/status?id= 直接问这里，做完那一刻就能显示完成
+# （站长 2026-11-29「还有点慢呀」：机器人 5 秒做完，页面靠网站数据库要 55 秒才看到）。只记在内存里，重启就没了——页面会退回问网站
+STATUS, SLOCK = {}, threading.Lock()
+
+
+def on_progress(kind, oid, *a):
+    with SLOCK:
+        st = STATUS.setdefault(oid, {"s": "working", "n": 0, "done": [], "fail": [], "t": 0})
+        st["t"] = time.time()
+        if kind == "start":
+            st["s"] = "working"
+            st["n"] = max(st["n"], len(st["done"]) + len(st["fail"]) + int(a[0]))
+        elif kind == "name" and a[0] not in st["done"]:
+            st["done"].append(a[0])
+        elif kind == "flush":
+            st["done"] += [x for x in a[0] if x not in st["done"]]
+            st["fail"] += [x for x in a[1] if x not in st["fail"]]
+        elif kind == "end":
+            st["s"] = "done"
+        for k in [k for k, v in STATUS.items() if time.time() - v["t"] > 1800]:  # 半小时前的不留
+            STATUS.pop(k, None)
 last_burn_kick = [0.0]
 stopping = [False]
 
@@ -58,8 +80,20 @@ class Kick(BaseHTTPRequestHandler):
     """网站下单后敲一下：/kick?id=委托编号（代注册）或 /kick?burn=1（代烧）。只收编号，立刻回 204"""
 
     def _go(self):
-        q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        u = urllib.parse.urlparse(self.path)
+        q = urllib.parse.parse_qs(u.query)
         i, now = (q.get("id") or [""])[0], time.time()
+        if u.path == "/status":  # 页面问进度（只读）：{ s: working / done / unknown, n, done: [名字], fail: [没成功的 + 原因] }
+            with SLOCK:
+                st = STATUS.get(i) if ID_RE.fullmatch(i or "") else None
+                body = json.dumps({"s": st["s"], "n": st["n"], "done": st["done"], "fail": st["fail"]} if st else {"s": "unknown"}, ensure_ascii=False).encode()
+            self.send_response(200)
+            self.send_header("content-type", "application/json; charset=utf-8")
+            self.send_header("cache-control", "no-store")
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         try:
             if i and fresh_id(i, now) and i not in seen:
                 seen[i] = now
@@ -146,6 +180,7 @@ def on_stop(sig, frame):
 
 
 def main():
+    reg_bot.HOOK[0] = on_progress
     try:
         signal.signal(signal.SIGTERM, on_stop)
         signal.signal(signal.SIGINT, on_stop)

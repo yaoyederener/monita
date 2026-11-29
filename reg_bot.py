@@ -29,6 +29,17 @@ T_XFER = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"  #
 # 再接新活——不会同一批收两次钱，也不会收了钱却跟客户说「没扣钱」。GitHub 上不设（不记），和以前一样
 INFLIGHT = os.environ.get("REG_INFLIGHT") or ""
 STOP = [False]  # 常驻版收到停机信号时置 True：做完手上这一小批就停，不停在「收了钱、还没注册」中间（reg_daemon.py 设）
+# 进度回调（常驻版设）：每注册好一个、每报一次网站、整张委托做完都告诉 reg_daemon，客户页面直接问它（站长 2026-11-29「还有点慢呀」：
+# 机器人 5 秒做完，页面却要 55 秒才看到——网站数据库各机房同步慢，香港机房那份一直是旧的「还在做」）
+HOOK = [None]
+
+
+def hook(*a):
+    try:
+        if HOOK[0]:
+            HOOK[0](*a)
+    except Exception:
+        pass  # 进度只是给页面看的，出错不影响注册
 NODE_OK = "/run/anubis-rpc-ok"  # 服务器上的体检程序每 20 秒刷一次：本机节点最新块不超过 90 秒才有这个文件
 
 
@@ -235,6 +246,7 @@ def settle(me, key):
     fail = [f"{n}（{WHY[rec['res'][n]]}）" for n in failn]
     if not report(key, oid, a, done, fail, failn):
         return False
+    hook("flush", oid, done, fail)
     ifl_clear()
     print(f"  ✅ 对清楚了：成功 {len(done)} 个，没成功 {len(failn)} 个（钱都已退回或待人工）")
     return True
@@ -283,11 +295,14 @@ def run(dry=False, ids=None):
         a, done, fail, failn = o["a"].lower(), [], [], []
         tot = [0, 0]
         print(f"委托 {o['id']} {a} 还剩 {len(o['names'])} 个")
+        hook("start", o["id"], len(o["names"]))
+        whole = True  # 这一轮把这张委托剩下的都做完了（中途因为时间到 / 停机 / 钱没对清停下就是 False）
 
         def flush(o=o, a=a, done=done, fail=fail, failn=failn, tot=tot):
             if dry or not (done or fail):
                 return True
             ok = report(key, o["id"], a, list(done), list(fail), list(failn))
+            hook("flush", o["id"], list(done), list(fail))
             tot[0] += len(done); tot[1] += len(fail)
             done.clear(); fail.clear(); failn.clear()
             return ok
@@ -296,6 +311,7 @@ def run(dry=False, ids=None):
         for k in range(0, len(names), CHUNK):
             if time.time() - t0 > BUDGET or STOP[0]:  # 只在两批之间看时间 / 停机信号：一批收了款就一定把这批做完，不会收了钱没注册就被停下
                 print("  这一轮先做到这里，剩下的下一轮接着做")
+                whole = False
                 break
             go = []  # 这一批里还能注册的：(名字, 价钱)
             for n in names[k:k + CHUNK]:
@@ -336,6 +352,7 @@ def run(dry=False, ids=None):
                 for n, _ in take:
                     failn.remove(n)
                 hold = True
+                whole = False
                 break
             try:  # 站长 2026-11-28「这个过程有点慢」：这一批的钱一笔收齐（以前每个名字单收一笔，交易数是现在的两倍）
                 send_tx("anubis", acct, DAI, "0x23b872dd" + pad(a) + pad(me) + u256(total), f"收 {len(take)} 个名字的款 {total / 1e18:g} DAI", nonce=rec["nonce"])
@@ -350,6 +367,7 @@ def run(dry=False, ids=None):
                     for n, _ in take:
                         failn.remove(n)
                     hold = True
+                    whole = False
                     break
                 print("  收款其实已经上链，接着注册")
             rec["paid"] = True
@@ -361,6 +379,7 @@ def run(dry=False, ids=None):
                 ifl_save(rec)
                 if r == "done":
                     done.append(n); failn.remove(n)
+                    hook("name", o["id"], n)
                 else:
                     fail.append(f"{n}（{WHY[r]}）")
             if flush():  # 每一批做完马上报给网站（票跟着记上），页面上的进度一批一批往前走
@@ -368,11 +387,13 @@ def run(dry=False, ids=None):
             else:
                 print("  ⏸ 这一批做完了但没报上去：记录留着，下一轮先补报（不会重复注册、重复退款）")
                 hold = True
+                whole = False
                 break
         if dry:
             continue
         if not hold:
-            flush()
+            if flush() and whole:
+                hook("end", o["id"])  # 整张委托做完了：页面马上显示完成
         print(f"委托 {o['id']} 这一轮：成功 {tot[0]} 失败 {tot[1]}")
     return len(orders)
 
