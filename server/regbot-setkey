@@ -1,0 +1,85 @@
+#!/bin/bash
+# 把代注册钱包私钥和网站后台口令放到服务器上，然后启动「代注册 + 代烧」常驻机器人（站长 2026-11-29）。
+# 两样都只在这里输入一次：屏幕上不显示、不进聊天、不进命令历史。用法（自己电脑终端，一定要带 -t）：ssh -t root@5.223.53.54 regbot-setkey
+set -euo pipefail
+[ -t 0 ] || { echo "❌ 请这样用：ssh -t root@5.223.53.54 regbot-setkey（不带 -t 的话，粘贴的私钥会显示在你屏幕上）"; exit 1; }
+ME="0x21425f852a1e0fb798fb9ebeb288def27bc0f2d1"   # 代注册机器人钱包
+PY=/opt/regbot/venv/bin/python
+API="https://api.github.com/repos/yaoyederener/monita/actions/workflows/otc-refund-keeper.yml/runs?per_page=30"
+
+read -r -s -p "① 粘贴代注册机器人钱包私钥（1Password「AiLGNS · 代注册机器人钱包」）后按回车（屏幕上不会显示）：" K; echo
+K="${K#0x}"
+[[ "$K" =~ ^[0-9a-fA-F]{64}$ ]] || { echo "❌ 格式不对（应该是 64 位十六进制），没保存"; exit 1; }
+ADDR=$(K="$K" $PY -c 'import os; from eth_account import Account; print(Account.from_key(os.environ["K"]).address.lower())')
+[ "$ADDR" = "$ME" ] || { echo "❌ 这把私钥对应的地址是 $ADDR，不是代注册机器人钱包 $ME，没保存"; exit 1; }
+echo "   ✅ 私钥对得上 $ME"
+
+read -r -s -p "② 粘贴网站后台口令（登录工单后台用的那个）后按回车（屏幕上不会显示）：" B; echo
+# 口令要写进配置文件：空格、引号、反斜杠这几样写进去会变样（systemd 会吃掉或拆开），先拦下
+B="$B" $PY -c 'import os, re, sys; sys.exit(0 if re.fullmatch(r"[\x21\x23-\x26\x28-\x5b\x5d-\x7e]{6,200}", os.environ["B"]) else 1)' \
+  || { echo "❌ 口令里有空格、引号、反斜杠或中文这类字符，机器人用不了。请换一个只含字母数字和常见符号的后台口令（在 Cloudflare 改 FEEDBACK_KEY）"; exit 1; }
+# 用机器人自己的代码去问网站（编码方式、网址和机器人一模一样）
+OK=$(cd /opt/regbot && B="$B" SITE_HOST=ailgnsotc.com $PY - <<'PY' 2>/dev/null || echo bad
+import json, os, urllib.parse, urllib.request
+import reg_bot
+u = f"{reg_bot.SITE}?key={urllib.parse.quote(os.environ['B'], safe='')}"
+try:
+    j = json.load(urllib.request.urlopen(urllib.request.Request(u, headers={"user-agent": "regbot-setkey"}), timeout=20))
+    print("ok" if "list" in j else "bad")
+except Exception:
+    print("bad")
+PY
+)
+[ "$OK" = ok ] || { echo "❌ 网站不认这个口令（或者网站这边还没更新到认后台口令的版本），没保存"; exit 1; }
+echo "   ✅ 网站认这个口令"
+
+# ③ GitHub 上的旧机器人必须已经关掉、最后一轮也跑完：两边同时用一个钱包发交易会打架，还可能同一张委托做两遍
+echo "③ 检查 GitHub 上的旧机器人……"
+CHECK='
+import json, re, sys, urllib.request
+H = {"user-agent": "regbot-setkey", "accept": "application/vnd.github+json"}
+get = lambda u: urllib.request.urlopen(urllib.request.Request(u, headers=H), timeout=20).read().decode()
+WF = "https://raw.githubusercontent.com/yaoyederener/monita/%s/.github/workflows/otc-refund-keeper.yml"
+def off(sha):  # 这一版流程里 reg 任务是不是关着：reg 任务那一段里要有这一整行 `if: false  # REG_ON_SERVER…`
+    y = get(WF % sha)
+    m = re.search(r"\n  reg:\n(.*?)(?=\n  [A-Za-z_-]+:\n|\Z)", y, re.S)
+    return bool(m and re.search(r"^    if: false  # REG_ON_SERVER", m.group(1), re.M))
+if sys.argv[1] == "main":
+    print("off" if off("main") else "on")
+else:
+    n = 0
+    for r in json.loads(get(sys.argv[1])).get("workflow_runs", []):
+        if r.get("status") != "completed" and not off(r["head_sha"]):
+            n += 1  # 还没跑完、用的又是没关 reg 的老版本（包括还在排队的）：要等它跑完
+    print(n)
+'
+[ "$($PY -c "$CHECK" main 2>/dev/null || echo err)" = off ] || { echo "❌ GitHub 上的旧机器人还没关（otc-refund-keeper.yml 里 reg 任务还开着），先别启动。告诉 Claude"; exit 1; }
+BUSY="?"
+for i in $(seq 1 30); do
+  BUSY=$($PY -c "$CHECK" "$API" 2>/dev/null || echo "?")
+  [ "$BUSY" = "0" ] && break
+  echo "   ⏳ GitHub 上的旧机器人还有一轮在跑（$BUSY），等它跑完……（$i/30）"; sleep 20   # GitHub 不登录每小时只让查 60 次，别查太勤
+done
+[ "$BUSY" = "0" ] || { echo "❌ 等了 10 分钟 GitHub 上的旧机器人还在跑（或查不到），先别启动。告诉 Claude"; exit 1; }
+echo "   ✅ GitHub 上的旧机器人已经停了"
+
+umask 077
+{
+  echo "REG_KEY=$K"
+  echo "FEEDBACK_KEY=$B"
+  echo "SITE_HOST=ailgnsotc.com"
+  echo "REG_INFLIGHT=/var/lib/regbot/inflight.json"
+  echo "ANUBIS_RPC=http://127.0.0.1:8545"
+  echo "TX_POLL=0.5"
+  echo "TX_FAILFAST=1"
+  echo "REG_BUDGET=60"
+  echo "REG_POLL=5"
+  echo "BURN_EVERY=60"
+} > /etc/regbot.env
+chmod 600 /etc/regbot.env
+unset K B
+systemctl enable -q regbot
+systemctl restart regbot   # 已经在跑的话：它会先把手上这一小批做完再换（TimeoutStopSec=15 分钟）
+sleep 4
+echo "✅ 已保存（/etc/regbot.env，只有 root 能读），机器人已启动。最近的日志："
+journalctl -u regbot -n 8 --no-pager -o cat | cut -c1-200
