@@ -18,18 +18,19 @@ read -r -s -p "② 粘贴网站后台口令（登录工单后台用的那个）�
 # 口令要写进配置文件：空格、引号、反斜杠这几样写进去会变样（systemd 会吃掉或拆开），先拦下
 B="$B" $PY -c 'import os, re, sys; sys.exit(0 if re.fullmatch(r"[\x21\x23-\x26\x28-\x5b\x5d-\x7e]{6,200}", os.environ["B"]) else 1)' \
   || { echo "❌ 口令里有空格、引号、反斜杠或中文这类字符，机器人用不了。请换一个只含字母数字和常见符号的后台口令（在 Cloudflare 改 FEEDBACK_KEY）"; exit 1; }
-# 用机器人自己的代码去问网站（编码方式、网址和机器人一模一样）
-OK=$(cd /opt/regbot && B="$B" SITE_HOST=ailgnsotc.com $PY - <<'PY' 2>/dev/null || echo bad
+# 用机器人自己的代码去问网站（编码方式、网址和机器人一模一样）。
+# 代码先放进变量再跑：服务器上的 bash 5.2 不认「$( … <<'PY' … || … )」这种写法（2026-11-29 站长第一次跑时报语法错，没保存任何东西）
+SITECHECK='
 import json, os, urllib.parse, urllib.request
 import reg_bot
-u = f"{reg_bot.SITE}?key={urllib.parse.quote(os.environ['B'], safe='')}"
+u = reg_bot.SITE + "?key=" + urllib.parse.quote(os.environ["B"], safe="")
 try:
     j = json.load(urllib.request.urlopen(urllib.request.Request(u, headers={"user-agent": "regbot-setkey"}), timeout=20))
     print("ok" if "list" in j else "bad")
 except Exception:
     print("bad")
-PY
-)
+'
+OK=$(cd /opt/regbot && B="$B" SITE_HOST=ailgnsotc.com $PY -c "$SITECHECK" 2>/dev/null || echo bad)
 [ "$OK" = ok ] || { echo "❌ 网站不认这个口令（或者网站这边还没更新到认后台口令的版本），没保存"; exit 1; }
 echo "   ✅ 网站认这个口令"
 
