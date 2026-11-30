@@ -29,7 +29,7 @@ import urllib.request
 
 from eth_account import Account
 
-from chains import rpc, send_tx
+from chains import rpc, send_tx as _send_tx
 
 SITE = "https://ailgns.dev/api/weekly"
 BOOK = "https://ailgns.dev/api/book?m=ailgns&fresh=1"
@@ -51,6 +51,35 @@ def pad(a):
 
 
 XFER = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"  # ERC20 Transfer
+LOOKBACK = 5 * 86400  # 发奖前上链核对最多往回查 5 天（和 oracle_prize.py 一样；更早的看本机的 sent / ok 记录）
+
+
+NONCE = {}  # 钱包（小写地址）→ 这一轮下一笔交易用哪个编号。发奖前核对过链上以后才有（见 paid_before）；None = 这一轮这个钱包有一笔交易结果不确定
+
+
+def send_tx(chain, acct, to, data, label, nonce=None):
+    """和 chains.send_tx 一样，只多一条（复查 2026-11-30）：这个钱包核对过链上以后，交易编号由这里按顺序排——
+    核对到的那个块为止上链的笔数，加上这一轮自己发出、已经上链的笔数（成交、没成交都算）。
+    之前发出去、晚到的那笔（比如等不到回执就退出的那一轮发的奖）和这一轮的交易用的是同一个编号，链上只会有一笔，不会两笔都到账。
+    结果不确定的（等回执超时、发送时节点报错）：这一轮这个钱包不再发任何交易，下一轮核对清楚再说"""
+    k = acct.address.lower()
+    if nonce is None and k in NONCE:
+        if NONCE[k] is None:
+            raise RuntimeError(f"{label}没发：这一轮这个钱包有一笔交易结果不确定，先不发了")
+        nonce = NONCE[k]
+    try:
+        h = _send_tx(chain, acct, to, data, label, nonce)
+    except Exception as e:
+        if NONCE.get(k) is not None:
+            m = str(e)
+            if m.startswith(label + "失败: 0x"):
+                NONCE[k] += 1  # 上链了、没成交（比如单子被人抢先吃了）：编号也用掉了
+            elif not m.startswith(("RPC eth_estimateGas", "RPC eth_gasPrice")):  # 这两种是还没发出去就报错，编号没用
+                NONCE[k] = None
+        raise
+    if NONCE.get(k) is not None:
+        NONCE[k] += 1
+    return h
 
 
 def tag(pid):
@@ -63,17 +92,18 @@ def cyc_end(pid):
     return calendar.timegm(time.strptime(str(pid).split(":")[1], "%Y-%m-%d")) - 8 * 3600 + 7 * 86400
 
 
-def paid_before(items, pool, latest):
+def paid_before(items, pool):
     """🛡 防重复发（站长 2026-11-30，和 oracle_prize.py 同一个办法）：网站名单上的「锁 / 已发」可能被几乎同时的另一次写入盖掉，
-    本机状态文件要等整个任务跑完才提交、下一轮未必看得到，所以动钱之前只信链上。返回 {奖项编号: (交易哈希, 枚数)}：
+    本机状态文件要等整个任务跑完才提交、下一轮未必看得到，所以动钱之前只信链上。
+    返回 ({奖项编号: (交易哈希, 枚数)}, 截至查到的那个块周榜钱包上链的交易笔数——这一轮的交易编号从它往后排，见 send_tx)：
     ① 新发的每笔都带这笔奖的暗号（tag），零头对上就是这笔；
     ② 以前发的没有暗号：这一周结束后 10 天内、给同一个收款人的转账算这笔发过——但零头是这个人别的周的暗号的不算（那是别的周发的）。
-    一笔转账只认一笔奖"""
+    一笔转账只认一笔奖。最多往回查 5 天（LOOKBACK）。周榜钱包还有已发出、没上链的交易，或者节点落后两分钟以上，直接报错、这轮不发（复查 2026-11-30，见 oracle_prize.py）"""
     want = {}
     for p in items:
         want.setdefault(p["a"].lower(), []).append({"id": p["id"], "tag": tag(p["id"]), "t": cyc_end(p["id"])})
     if not want:
-        return {}
+        return {}, None
     first = calendar.timegm(time.strptime("2026-11-09", "%Y-%m-%d")) - 8 * 3600  # 周榜开始前一周的周一
     def other_tags(addr):  # 这个人每一周（周榜开始到下周）的暗号
         out, t = set(), first
@@ -81,17 +111,23 @@ def paid_before(items, pool, latest):
             out.add(tag("wk:" + time.strftime("%Y-%m-%d", time.gmtime(t + 8 * 3600)) + ":" + addr))
             t += 7 * 86400
         return out
+    latest = int(rpc("anubis", "eth_blockNumber", []), 16)
     ts = lambda b: int(rpc("anubis", "eth_getBlockByNumber", [hex(b), False])["timestamp"], 16)
     t_now, back = ts(latest), min(200000, latest - 1)
     if time.time() - t_now > 120:  # 节点落后（最新的块是两分钟以前的）：可能还看不到刚发出去的那笔，这轮不发
         raise RuntimeError(f"节点落后 {int(time.time() - t_now)} 秒")
+    # 截至「下面要查到的这个块」上链了几笔（不用 latest：几次查询可能落到不同的节点上，要和查的范围对得上）；发出去的（含还在排队的）一共几笔
+    n_on = int(rpc("anubis", "eth_getTransactionCount", [pool, hex(latest)]), 16)
+    n_out = int(rpc("anubis", "eth_getTransactionCount", [pool, "pending"]), 16)
+    if n_out != n_on:
+        raise RuntimeError(f"周榜钱包还有交易已发出、没上链（发出 {n_out} 笔，截至块 {latest} 上链 {n_on} 笔），等它上链再核对")
     rate = back / max(1, t_now - ts(latest - back))
     blk = lambda t: latest - int((t_now - t) * rate)
     for addr, L in want.items():
         tags = other_tags(addr)
         for w in L:
             w["b0"], w["b1"], w["others"] = blk(w["t"]) - 600, blk(w["t"] + 10 * 86400), tags - {w["tag"]}
-    x, found = max(0, blk(min(w["t"] for L in want.values() for w in L)) - 5000), {}
+    x, found = max(0, latest - int(LOOKBACK * rate), blk(min(w["t"] for L in want.values() for w in L)) - 5000), {}
     tos = ["0x" + pad(a) for a in want]
     while x <= latest:
         y = min(latest, x + 4999)
@@ -104,7 +140,7 @@ def paid_before(items, pool, latest):
             if hit:
                 found[hit["id"]] = (l["transactionHash"], round(v / 1e18, 6))
         x = y + 1
-    return found
+    return found, n_on
 
 
 def http(url, body=None):
@@ -164,6 +200,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true")
     dry = ap.parse_args().dry_run
+    NONCE.clear()  # 交易编号每一轮重新从链上核对（见 send_tx）
     key = os.environ.get("BACKUP_KEY")
     if not key:
         print("没有 BACKUP_KEY，周榜这一轮不跑")
@@ -196,6 +233,11 @@ def main():
     for x in r.get("stuck") or []:
         if (st["sent"].get(x["id"]) or {}).get("tx"):
             continue  # 本机记着转出了、还没报成：下面「补记账」那一步会报
+        s0 = st["sent"].get(x["id"]) or {}
+        if s0.get("before"):
+            why = f"奖金转账（{int(s0['amt']) / 1e18:.6f} AiLGNS，带这笔奖的暗号）没成或结果不确定" if s0.get("amt") else "买币时有一笔交易结果不确定，本机没转账"
+            print(f"⚠️ 有一笔卡在「发放中」：{x['a']} {x['amt']} DAI（{x['id']}）——{why}；要人工到链上核对（买到的 AiLGNS 在周榜钱包里）")
+            continue
         rec = st.get("ok", {}).get(x["id"])
         if rec and rec.get("tx"):
             if dry:
@@ -240,10 +282,16 @@ def main():
         return
     ail_bal = lambda: num(AIL, "0x70a08231" + pad(me))
     try:  # 动钱之前先上链核对（核对不了就这轮不发：宁可晚几分钟，不能重复发）
-        onchain = paid_before(todo, me, int(rpc("anubis", "eth_blockNumber", []), 16))
+        bal0 = int(rpc("anubis", "eth_getBalance", [me, "latest"]), 16)
+        # 本机记着锁过 / 发过的、钱包的钱不够发的，这一轮反正不发，不用上链查（链上一查就是 5 天，省时间）
+        scan = [p for p in todo if p["id"] not in st["sent"] and p["id"] not in st.get("ok", {}) and ONE <= wei(p["amt"]) and wei(p["amt"]) + GAS_KEEP <= bal0]
+        onchain, n0 = paid_before(scan, me)
+        if n0 is not None and acct:
+            NONCE[me] = n0  # 这一轮周榜钱包的交易编号从这里往后排（见 send_tx）
     except Exception as e:
         print(f"⚠️ 发奖前上链核对没成（这轮先不发，下轮再试）：{str(e)[:160]}")
         return
+    scanned = {p["id"] for p in scan}
     for p in todo:
         pid, to, budget = p["id"], p["a"].lower(), wei(p["amt"])
         if pid in onchain:  # 链上已经发过、网站上却还是「可以发」：只补记已发，不再买币、不再转钱
@@ -255,8 +303,20 @@ def main():
                 except Exception as e:
                     print(f"⚠️ 补记已发没成（下轮再试，也不会再转钱）：{e}")
             continue
+        rec0 = st.get("ok", {}).get(pid)
+        if rec0 and rec0.get("tx"):  # 本机记着发过、网站上却还是「可以发」（网站那边的「已发」被盖掉了）：只补记已发，不再转钱
+            print(f"⚠️ {pid} 本机记着已经发过 {TX}{rec0['tx']}，网站上却还是「可以发」：只补记已发，不再转钱")
+            if not dry:
+                try:
+                    mark_paid(pid, rec0)
+                except Exception as e:
+                    print(f"⚠️ 补记已发没成（下轮再试，也不会再转钱）：{e}")
+            continue
         if pid in st["sent"] or pid in st.get("ok", {}):
             print(f"{pid} 本机记着已经锁过 / 发过，跳过（锁了没发成的等人工核对）")
+            continue
+        if pid not in scanned:  # 没上链核对过的一律不发（上面只是因为钱不够才没查它）
+            print(f"⚠️ 周榜钱包的钱不够发 {pid}（{p['amt']} DAI），这笔先不发")
             continue
         bal = int(rpc("anubis", "eth_getBalance", [me, "latest"]), 16)
         if budget < ONE or bal < budget + GAS_KEEP:
@@ -285,6 +345,11 @@ def main():
                 print(f"吃单 #{oid}：花 {pay / 1e18:.2f} DAI（{px:.3f} DAI/枚） {TX}{h}")
             except Exception as e:  # 被人抢先吃了等情况：跳过这张
                 print(f"吃单 #{oid} 失败，跳过：{str(e)[:120]}")
+        if NONCE.get(me, 0) is None:  # 有吃单结果不确定（等不到回执 / 节点报错）：买到多少说不准，后面要是晚到账，会算到下一个人头上
+            st["sent"][pid] = {"before": str(before), "a": to, "at": int(time.time())}  # 锁着：不解锁、不转账，等人工核对
+            save()
+            print(f"⚠️ {pid} 买币时有一笔交易结果不确定，买到多少说不准：这笔先锁着（不解锁、不转账），这一轮周榜不再往下发。等交易上链后要人工核对（买到的 AiLGNS 在周榜钱包里）")
+            return
         got = ail_bal() - before  # 实际到手多少就发多少（吃单手续费 1% 已经扣在里面）
         if got <= 0:
             st["sent"].pop(pid, None)  # 一枚都没买到：钱没动，解锁，下轮再来
@@ -296,7 +361,13 @@ def main():
             print(f"{pid} 这轮一枚都没买到（卖单被抢了），已解锁，下轮再发")
             continue
         amt = (got // 10**12 - 1) * 10**12 + tag(pid) if got > 2 * 10**12 else got  # 带这笔奖的暗号（见 tag）：比买到的少不到 0.000002 枚，零头留在周榜钱包
-        h = send_tx("anubis", acct, AIL, "0xa9059cbb" + pad(to) + f"{amt:064x}", "周榜奖金")
+        try:
+            h = send_tx("anubis", acct, AIL, "0xa9059cbb" + pad(to) + f"{amt:064x}", "周榜奖金")
+        except Exception as e:  # 没发成 / 结果不确定：锁着、不解锁，这一轮不再往下发，人工到链上核对（转出去的带这笔奖的暗号，一查就知道）
+            st["sent"][pid] = {"before": str(before), "a": to, "at": int(time.time()), "amt": str(amt)}
+            save()
+            print(f"⚠️ {pid} 奖金转账没成或结果不确定：这笔先锁着，这一轮周榜不再往下发，要人工到链上核对：{str(e)[:160]}")
+            return
         rec = {"tx": h, "ail": round(amt / 1e18, 6)}
         st["sent"][pid] = rec
         save()  # 币一转出去马上存，后面出错也不会忘

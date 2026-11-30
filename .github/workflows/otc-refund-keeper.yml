@@ -44,6 +44,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: main  # 拿 main 上最新的（复查 2026-11-30）：不写的话拿的是这一轮「排队那一刻」的版本，排队等上一轮跑完的那一轮看不到上一轮刚存的状态，最后存状态时还会和它撞车、整份存不上（11-30 05:15 那轮的发奖记录就是这样丢的）
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -92,8 +94,11 @@ jobs:
           for i in 1 2 3 4; do
             git fetch origin main
             if git rebase origin/main && git push origin HEAD:main; then exit 0; fi
+            git rebase --abort 2>/dev/null || true  # 撞车没合上：先退出这次合并，不然后面几次重试都会卡在「上一次合并还没完」
             sleep 4
           done
+          echo "::error::状态文件没存上（几次都和别的提交撞车），这一轮的记录丢了"
+          exit 1
 
   # 🤖 代注册机器人（批量注册「交给机器人代点」）+ 代烧机器人：单独一个任务，和 refund 并行（站长 2026-11-14：代点要快）。
   #   原来排在 5 分钟任务里，客户下单后最长要等 5 分钟才开始注册。现在这个任务一起来先跑一遍代烧，然后 4 分钟里每 5 秒看一次有没有新的代注册委托（2026-11-28 从 10 秒改成 5 秒）。
@@ -159,6 +164,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: main  # 拿 main 上最新的（复查 2026-11-30）：不写的话拿的是这一轮「排队那一刻」的版本，排队等上一轮跑完的那一轮看不到上一轮刚存的状态，最后存状态时还会和它撞车、整份存不上（11-30 05:15 那轮的发奖记录就是这样丢的）
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -357,8 +364,11 @@ jobs:
           for i in 1 2 3; do
             git fetch origin main
             if git rebase origin/main && git push origin HEAD:main; then exit 0; fi
+            git rebase --abort 2>/dev/null || true  # 撞车没合上：先退出这次合并，不然后面几次重试都会卡在「上一次合并还没完」
             sleep 5
           done
+          echo "::error::状态文件没存上（几次都和别的提交撞车），这一轮的记录丢了"
+          exit 1
 
       - name: Notify order owners on DeBox (fills, cancels, refunds)
         if: always()
