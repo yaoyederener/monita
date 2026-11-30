@@ -77,6 +77,17 @@ def v4(rid): return bool(V4_ROUND) and int(rid) >= V4_ROUND
 #   定的时候全站没用的老票：最老的 120 张 + 1.9 的 1,828 张（新票 1,300 张不受影响）。
 OLD_VOID_ROUND = 2992950  # 2026-11-27 17:00（北京）这一期起，和网站 lib/fast.js 同一个数
 def old_void(rid): return bool(OLD_VOID_ROUND) and int(rid) >= OLD_VOID_ROUND
+# 🛡 每个数字每期总限额（站长 2026-11-30：「在不掏空底池的情况下，对客户进行限制下注上限？动态调整？」→「按 20% 做」；和网站 lib/fast.js 同一套，改一边必须改另一边）：
+#   以前只限「每个钱包每期 20 张」，没限总量：十来个钱包同一期押中同一个数字，一期就能把池子赔光。
+#   从第 CAPD_ROUND 期起（None = 还没开闸，一切照旧）：每一期、每个数字，所有钱包加起来最多押 capd 张 9.5 的新票，
+#     capd = 极速池钱包在「这一期开始前最后一个区块」的 DAI 余额（eth_getBalance，原生币）× CAPD_BP / 10000 ÷ 9.5，向下取整。
+#   先到先得（按区块、序号）：超出的不算下注，票留在钱包里；每钱包每期 20 张照旧。
+#   余额读的是那个区块的历史余额（本机节点不一定留着旧状态，读不到就换公共节点），两边读到同一个数；都读不到就报错停下，这一轮不记账。
+#   算出来的限额记在 st["capd"][期号]，一期只读一次。
+CAPD_ROUND = None
+CAPD_BP = 2000
+def capd_on(rid): return bool(CAPD_ROUND) and int(rid) >= CAPD_ROUND
+def capd_of(bal_wei): return int(bal_wei) * CAPD_BP // 10000 // WINN_PER_TICKET
 
 
 def void_old(st, rid):
@@ -448,7 +459,13 @@ def apply_events(st, tickets, bets, ts_of):
         used2 = sum((x[4] if len(x) > 4 else 0) for x in st["rounds"].get(rid, []) if x[0] == e[2])  # 这个钱包这一期已经押了多少新票
         b3 = st.setdefault("bal3", {})
         used3 = sum((x[5] if len(x) > 5 else 0) for x in st["rounds"].get(rid, []) if x[0] == e[2])  # 这个钱包这一期已经押了多少 9.5 的新票
+        lim = st.get("capd", {}).get(rid) if capd_on(rid) else None  # 🛡 这一期每个数字的总限额（run 里记账前已经读好；没开闸 = 不限）
+        if capd_on(rid) and lim is None:
+            raise RuntimeError(f"第 {rid} 期的限额还没读到，这一轮先不记账")
         n3 = max(0, min(e[4] - n1, b3.get(e[2], 0), CAPN - used3))
+        if lim is not None:
+            used_d = sum((x[5] if len(x) > 5 else 0) for x in st["rounds"].get(rid, []) if x[1] == e[3])  # 这个数字这一期所有人已经押了多少 9.5 的新票
+            n3 = max(0, min(n3, lim - used_d))
         n2 = max(0, min(e[4] - n1 - n3, b2.get(e[2], 0), cap2_of(rid) - used2))
         if n1 + n2 + n3 <= 0:
             void.append(e); st["void"] += 1; continue
@@ -466,6 +483,35 @@ def apply_events(st, tickets, bets, ts_of):
                 del b3[e[2]]
         st["rounds"].setdefault(rid, []).append([e[2], e[3], n1, e[5]] + ([n2, n3] if n3 else [n2] if n2 else []))
     return void
+
+
+def pool_dai_at(blk):
+    """极速池钱包在某个区块的 DAI（原生币）余额。历史余额本机节点不一定留着：一个个节点问，谁先答上用谁的；都答不上就报错"""
+    err = None
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "eth_getBalance", "params": [FAST_POOL, hex(blk)]}).encode()
+    for url in RPCS:
+        try:
+            req = urllib.request.Request(url, data=body, headers={"content-type": "application/json", "user-agent": "curl"})
+            j = json.loads(urllib.request.urlopen(req, timeout=10).read())
+            if isinstance(j.get("result"), str) and j["result"].startswith("0x"):
+                return int(j["result"], 16)
+            err = j.get("error")
+        except Exception as e:  # noqa: 这个节点答不上就问下一个
+            err = e
+    raise RuntimeError(f"读不到极速池在区块 {blk} 的余额（{str(err)[:120]}），这一轮先不记账")
+
+
+def need_capd(st, rid, latest):
+    """🛡 读好第 rid 期每个数字的总限额（见 CAPD_ROUND），记在 st["capd"]（键是字符串期号，和 rounds 一样）"""
+    cd = st.setdefault("capd", {})
+    if str(rid) in cd:
+        return
+    n = first_block_at(int(rid) * ROUND, latest)
+    if n is None:
+        return
+    cd[str(rid)] = capd_of(pool_dai_at(n - 1))
+    for k in [k for k in cd if int(k) < int(rid) - 600]:
+        del cd[k]
 
 
 def settle_rounds(st, result_of):
@@ -518,6 +564,13 @@ def settle_rounds(st, result_of):
 def settle(tickets, bets, ts_of, result_of):
     """一次算完。返回 (剩余票, 各期明细, 滚存, 作废的下注)"""
     st = fresh(0)
+    if CAPD_ROUND:  # 🛡 试算（--days）也按同一个限额算；自测用的假区块时间很小，轮不到这里
+        rs = sorted({ts_of(x[0]) // ROUND for x in bets})
+        if any(capd_on(r) for r in rs):
+            latest = int(rpc("anubis", "eth_blockNumber", []), 16)
+            for r in rs:
+                if capd_on(r):
+                    need_capd(st, r, latest)
     void = apply_events(st, tickets, bets, ts_of)
     detail = settle_rounds(st, result_of)
     for rid in sorted(int(k) for k in st["rounds"]):
@@ -825,7 +878,12 @@ def run(dry, days, grace=0, loop=False):
     # ① 接着上次读到的地方往后读：新票、新下注、已经发出去的奖
     a = st["to"] + 1
     if safe >= a:
-        void = apply_events(st, read_tickets(a, safe), read_bets(a, safe), lambda b: block(b)[0])
+        new_tk, new_bt = read_tickets(a, safe), read_bets(a, safe)
+        if CAPD_ROUND:  # 🛡 先把这批下注涉及的期的限额读好（读不到就在动账本之前停下）
+            for r in sorted({block(x[0])[0] // ROUND for x in new_bt}):
+                if capd_on(r):
+                    need_capd(st, r, latest)
+        void = apply_events(st, new_tk, new_bt, lambda b: block(b)[0])
         st["paid"].update(read_paid(a, safe))
         if V2_START:
             st["ops_paid"] = str(int(st.get("ops_paid", "0")) + read_ops(a, safe))  # 以链上为准：极速池已经转回收款钱包多少
