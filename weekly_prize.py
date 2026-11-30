@@ -16,6 +16,8 @@
   2. 锁上以后才买币、转账；转完马上把交易哈希写进 data/weekly_prize.json，再告诉网站记为已发。
   3. 网站记账没成：下一轮只补记账，不再发。锁了以后一枚币都没买到（卖单被别人抢了）：钱没动，解锁下轮再来。
      买到了但没转成（中途断了）：这一笔就一直锁着，网站会提醒站长人工核对，脚本不会自己重发。
+     网站上卡在「发放中」、本机却记着已经发出（有交易哈希）的：多半是网站那边「已发」被几乎同时的另一次写入盖掉了，
+     每轮把交易哈希再报一次（网站认得已记过的，不会重复记，更不会重发钱）。
 """
 import argparse
 import json
@@ -129,8 +131,24 @@ def main():
         print("网站说：" + str(r["error"]))
     if r.get("settled"):
         print(f"周榜：{r['settled']} 这一周已结算")
+    # 网站上卡在「发放中」的：本机记着已经发出（有交易哈希）的，是网站那边「已发」被别的写入盖掉了——网站把整份名单存成一个值，
+    # 几乎同时写两次会丢一次（站长 2026-11-30 工单 #575：1314520.ailgns 8.95 DAI 02:03 已转出、本机记着已报，网站上却还是「发放中」）。
+    # 再报一次已发就行：网站认得已记过的，不会重复记，更不会重发钱。本机没有发出记录的，才真要人工到链上核对
     for x in r.get("stuck") or []:
-        print(f"⚠️ 有一笔卡在「发放中」：{x['a']} {x['amt']} DAI（{x['id']}）——不会自动重发，要人工到链上核对")
+        if (st["sent"].get(x["id"]) or {}).get("tx"):
+            continue  # 本机记着转出了、还没报成：下面「补记账」那一步会报
+        rec = st.get("ok", {}).get(x["id"])
+        if rec and rec.get("tx"):
+            if dry:
+                print(f"（dry-run）会给卡住的 {x['id']} 补报已发：{TX}{rec['tx']}")
+                continue
+            try:
+                http(SITE, {"action": "paid", "id": x["id"], "tx": rec["tx"], "ail": rec["ail"], "key": key})
+                print(f"补记账：{x['id']} 本机记着已发 {TX}{rec['tx']}，网站上还卡在「发放中」，已重新报给网站")
+            except Exception as e:
+                print(f"⚠️ 补记账没成（下轮再试）：{x['id']} {e}")
+            continue
+        print(f"⚠️ 有一笔卡在「发放中」：{x['a']} {x['amt']} DAI（{x['id']}）——本机没有发出记录，不会自动重发，要人工到链上核对")
     # 钥匙自检（不发任何交易）：WEEKLY_KEY 对应的钱包是不是网站登记的周榜钱包，结果记进状态文件，方便核对
     try:
         k_acct = Account.from_key(os.environ["WEEKLY_KEY"]) if os.environ.get("WEEKLY_KEY") else None
