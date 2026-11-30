@@ -38,7 +38,7 @@ jobs:
           ROOTS: ${{ inputs.roots }}
         shell: bash
         run: |
-          if [ -z "$ROOTS" ]; then ROOTS=$(curl -s https://ailgns.dev/api/bigroots | python -c "import json,sys; print(' '.join(json.load(sys.stdin)['due'][:3]))"); fi
+          if [ -z "$ROOTS" ]; then ROOTS=$(curl -s https://ailgnsotc.com/api/bigroots | python -c "import json,sys; print(' '.join(json.load(sys.stdin)['due'][:3]))"); fi
           echo "要生成：$ROOTS"
           [ -z "$ROOTS" ] && exit 0
           python -u big_team_build.py $ROOTS

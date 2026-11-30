@@ -20,7 +20,7 @@ from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from email.utils import formataddr
 
-URL = "https://ailgns.dev/api/kv-backup"
+URL = "https://ailgnsotc.com/api/kv-backup"  # 直连源站，不走 ailgns.dev 的香港转发（见 oracle_prize.py 的 SITE）
 STATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "kv_backup.json")
 
 

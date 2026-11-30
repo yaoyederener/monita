@@ -10,7 +10,7 @@ jobs:
         env:
           BACKUP_KEY: ${{ secrets.BACKUP_KEY }}
         run: |
-          curl -s "https://ailgns.dev/api/err?key=$BACKUP_KEY" | python3 -c '
+          curl -s "https://ailgnsotc.com/api/err?key=$BACKUP_KEY" | python3 -c '
           import sys, json, datetime
           for x in json.load(sys.stdin)["list"][:40]:
               print(datetime.datetime.utcfromtimestamp(x["t"]/1000).strftime("%m-%d %H:%M"), "x"+str(x.get("n",1)), x.get("p"), "|", x.get("m"), "|", x.get("ua","")[:60], "|", x.get("v",""))'

@@ -31,8 +31,8 @@ from eth_account import Account
 
 from chains import rpc, send_tx as _send_tx
 
-SITE = "https://ailgns.dev/api/weekly"
-BOOK = "https://ailgns.dev/api/book?m=ailgns&fresh=1"
+SITE = "https://ailgnsotc.com/api/weekly"  # 直连源站，不走 ailgns.dev 的香港转发（见 oracle_prize.py 的 SITE）
+BOOK = "https://ailgnsotc.com/api/book?m=ailgns&fresh=1"
 DAI = "0x83fd06f0846d9d90b3016bf670efe2e0b11cde14"  # Anubis 的 DAI：原生币的 ERC20 外壳
 AIL = "0x256edb652db43e721ec6a12b6b51b6967d3bb8cb"
 AIL_PAIR = "0x0a1cce65d995c6c5100e6f5ba3c388ef34cecaf0"  # token0 = AiLGNS，token1 = DAI

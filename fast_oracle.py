@@ -120,7 +120,7 @@ CONFIRM = 20  # 节点读不到 finalized 时的退路：只认 20 个块之前�
 #   GitHub 就只做后备：只发结束超过 BACKUP_GRACE 秒还没发的期。读不到报到也按「在线」处理（宁可慢，不抢着发，免得一个人发两遍）。
 #   常驻程序报到刚开始（或断过又恢复）的前 WARMUP 秒、或报到连续失败超过 60 秒：自己也按后备处理。两边任何时候只有一个在「快发」
 HB_PREFIX = "ailgns-fast-hb:"
-FAST_API = "https://ailgns.dev/api/fast"
+FAST_API = "https://ailgnsotc.com/api/fast"  # 直连源站，不走 ailgns.dev 的香港转发（见 oracle_prize.py 的 SITE）
 HB_FRESH, BACKUP_GRACE, WARMUP = 150, 180, 150
 # 常驻程序发每一笔交易之前先看节点追上没有：读链用的节点（先用本机节点）最新区块落后超过 LAG_MAX 秒就先不发（2026-11-28：节点重启刚起来时
 # 还落后几十秒，从它那里读到的交易编号是旧的，06:20 那期的奖金转账作废、白等了 3 分钟才重发）。GitHub 上不检查（只用公共节点）
@@ -146,7 +146,7 @@ def decode_bet(memo, blk):
         return []
     return [(int(c), int(m.group(2))) for c in ds]
 STATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "fast_oracle.json")
-SITE = "https://ailgns.dev/api/oracle"
+SITE = "https://ailgnsotc.com/api/oracle"
 TX = "https://anubisscan.io/tx/"
 GAS_KEEP = 2 * 10**18  # 钱包里留 2 DAI 付 Gas（这条链的 Gas 就是 DAI）
 SURGE_DAI = 1000  # 余额暴涨提醒：极速池 DAI 比上一轮一下多了这么多才发邮件（站长 2026-11-23：「等余额耗尽或者余额暴涨再通知我」）
@@ -217,7 +217,7 @@ def first_block_at(ts, latest):
 #   名单从网站读（/api/fast?jpc=1，网站自己记票用的就是这一份）。读不到、或者网站的开闸区块和这里不一样：直接报错停下，这一轮不记票，下一轮再来——宁可晚记，不能两边记得不一样。
 #   JP_GATE = 开闸区块：这个区块之前的注册一律照旧；None = 还没开闸，一切照旧。
 JP_GATE = 19802043  # 2026-11-22 深夜开闸（站长「上线」），和网站 lib/fast.js 同一个数
-JP_SITE = "https://ailgns.dev/api/fast?jpc=1"
+JP_SITE = "https://ailgnsotc.com/api/fast?jpc=1"
 CLAIMS = None  # [(钱包, 起, 止)]，起止是毫秒；None = 这一轮还没读
 _claims_t = [0.0]  # 上次读名单的时间。常驻程序一直开着：名单用超过 60 秒就重读（复查 2026-11-28：以前只读一次，后来才中奖的人领奖期里注册的会被常驻程序算成极速票）
 

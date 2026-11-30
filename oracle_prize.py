@@ -46,13 +46,13 @@ OWN = {SOURCE, "0x89dd06754bb239b6c4c92bc47c8fa72889084e27"}  # 站长自己付�
 START = 18161697  # 域名合约（第 3 版）部署区块
 START_TS = 1793721600  # 2026-11-04 00:00 北京时间：从这一刻起的域名收入留 20% 奖金（11 月 4 日的 20% = 开局奖池，第一期 11 月 6 日开奖）
 SHARE_BPS = 7000  # 70%（站长 2026-11-07 定稿：OTC 1% 和域名 30% 进收款钱包，域名 70% 进奖池买 AiLGNS；2026-11-07 之前的欠款一笔勾销，见 owed_cleared）
-SITE = "https://ailgns.dev/api/oracle"
+SITE = "https://ailgnsotc.com/api/oracle"  # 机器人直连源站 ailgnsotc.com（同一个 Cloudflare Pages 项目）。不走 ailgns.dev：它前面的香港转发会把 GET 接口缓存住，超过 60 秒还给旧结果（2026-11-30：成交通知停了 3 小时，发奖名单总是晚一轮）
 STATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "oracle_prize.json")
 BUY_STATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "buyback.json")
 TX = "https://anubisscan.io/tx/"
 POOL_ADDR = "0xd69fd045e23c8a45c6b3f6b9a4ef66592d51dba4"  # 奖池钱包（只放奖池的钱，私钥在 GitHub Secret POOL_KEY）
 OTC = "0x4e730be6d46be71223ded5a32dc45799f6d4bc15"  # AiLGNS/DAI OTC 合约
-BOOK = "https://ailgns.dev/api/book?m=ailgns&fresh=1"
+BOOK = "https://ailgnsotc.com/api/book?m=ailgns&fresh=1"
 REFUND_MIN = 10 * 10**18  # 回购合约里攒到 10 DAI 才退一次，省 Gas
 LGNS_REFUND_MIN = 100 * 10**9  # LGNS 攒到 100 个才退一次
 BUY_MIN = 100 * 10**18  # 奖池 DAI 满 100 就去 OTC 买 AiLGNS

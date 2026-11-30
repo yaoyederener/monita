@@ -243,7 +243,7 @@ jobs:
         continue-on-error: true
         env:
           BACKUP_KEY: ${{ secrets.BACKUP_KEY }}
-        run: curl -s -m 20 "https://ailgns.dev/api/med?nag=1&key=$BACKUP_KEY" | sed 's/"key"[^,}]*//' || true
+        run: curl -s -m 20 "https://ailgnsotc.com/api/med?nag=1&key=$BACKUP_KEY" | sed 's/"key"[^,}]*//' || true
 
       - name: Oracle anchor - write today's prediction fingerprint on-chain after the 15:00 BJT cutoff (from 15:16)
         if: always()
@@ -370,25 +370,26 @@ jobs:
           echo "::error::状态文件没存上（几次都和别的提交撞车），这一轮的记录丢了"
           exit 1
 
+      # 下面这些网站接口都直连源站 ailgnsotc.com：ailgns.dev 前面的香港转发会缓存 GET、超过 60 秒就给旧结果（2026-11-30 成交通知因此停了 3 小时）
       - name: Notify order owners on DeBox (fills, cancels, refunds)
         if: always()
         continue-on-error: true
-        run: curl -sS --max-time 120 https://ailgns.dev/api/otc-watch || true
+        run: curl -sS --max-time 120 https://ailgnsotc.com/api/otc-watch || true
 
       - name: Announce operating-fee payouts to the ops DeBox group
         if: always()
         continue-on-error: true
-        run: curl -sS --max-time 120 https://ailgns.dev/api/ops-watch || true
+        run: curl -sS --max-time 120 https://ailgnsotc.com/api/ops-watch || true
 
       - name: Loan notices on DeBox (fund/take/repay/default, due reminders, group post)
         if: always()
         continue-on-error: true
-        run: curl -sS --max-time 120 https://ailgns.dev/api/loan-watch || true
+        run: curl -sS --max-time 120 https://ailgnsotc.com/api/loan-watch || true
 
       - name: Daily stats report to the internal ops DeBox group
         if: always()
         continue-on-error: true
-        run: curl -sS --max-time 120 https://ailgns.dev/api/daily-stats || true
+        run: curl -sS --max-time 120 https://ailgnsotc.com/api/daily-stats || true
 
       - name: Start big team builds when ailgns.dev needs them
         if: always()
@@ -397,7 +398,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
-          due=$(curl -s --max-time 30 https://ailgns.dev/api/bigroots | python -c "import json,sys; print(len(json.load(sys.stdin)['due']))" || echo 0)
+          due=$(curl -s --max-time 30 https://ailgnsotc.com/api/bigroots | python -c "import json,sys; print(len(json.load(sys.stdin)['due']))" || echo 0)
           echo "待生成的超大团队：$due"
           [ "$due" = "0" ] && exit 0
           busy=$(gh run list -R "${{ github.repository }}" -w big-team-build.yml --json status -q '[.[] | select(.status != "completed")] | length')
@@ -407,4 +408,4 @@ jobs:
       - name: Pre-build member structure diagrams on ailgns.dev
         if: always()
         continue-on-error: true
-        run: curl -sS --max-time 280 https://ailgns.dev/api/refresh || true
+        run: curl -sS --max-time 280 https://ailgnsotc.com/api/refresh || true
