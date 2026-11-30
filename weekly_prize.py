@@ -98,7 +98,8 @@ def paid_before(items, pool):
     返回 ({奖项编号: (交易哈希, 枚数)}, 截至查到的那个块周榜钱包上链的交易笔数——这一轮的交易编号从它往后排，见 send_tx)：
     ① 新发的每笔都带这笔奖的暗号（tag），零头对上就是这笔；
     ② 以前发的没有暗号：这一周结束后 10 天内、给同一个收款人的转账算这笔发过——但零头是这个人别的周的暗号的不算（那是别的周发的）。
-    一笔转账只认一笔奖。最多往回查 5 天（LOOKBACK）。周榜钱包还有已发出、没上链的交易，或者节点落后两分钟以上，直接报错、这轮不发（复查 2026-11-30，见 oracle_prize.py）"""
+    一笔转账只认一笔奖。最多往回查 5 天（LOOKBACK）。周榜钱包还有已发出、没上链的交易，或者节点落后两分钟以上，直接报错、这轮不发（复查 2026-11-30，见 oracle_prize.py）。
+    「已发出、没上链」只看得到应答的那台节点自己的交易池（几台节点的池不一定互通），是尽力而为；真正兜底的是交易编号（见 send_tx）"""
     want = {}
     for p in items:
         want.setdefault(p["a"].lower(), []).append({"id": p["id"], "tag": tag(p["id"]), "t": cyc_end(p["id"])})
@@ -146,6 +147,27 @@ def paid_before(items, pool):
 def http(url, body=None):
     req = urllib.request.Request(url, data=json.dumps(body).encode() if body else None, headers={"content-type": "application/json", "user-agent": "ailgns-keeper"})
     return json.load(urllib.request.urlopen(req, timeout=60))
+
+
+def bought(h, me):
+    """这张吃单实际买到多少 AiLGNS（最小单位）：读这笔交易自己的回执，把 OTC 转给周榜钱包的 AiLGNS 加起来（1% 手续费转给了别人，不算在内）。
+    复查 2026-11-30：不再用「买之前、买之后各读一次余额相减」——rpc() 只有出错才换节点，换到的那台落后多少都照收，两次读可能落到块高不同的节点上：
+    上一轮晚到账的吃单会被算到这个人头上、多发给他；明明买到了也可能读成 0，于是解锁、下一轮再花一次钱。回执只管这一笔交易，别的交易什么时候到账都不影响。
+    回答的节点还没有这个块（比交易确认时回答的那台慢）、读不到回执：每 2 秒再读，最多等两分半（发奖前核对过节点落后不到两分钟）；还读不到返回 None（买到多少说不准）"""
+    me_t, otc_t = "0x" + pad(me), "0x" + pad(OTC)
+    end = time.time() + 150
+    while True:
+        try:
+            r = rpc("anubis", "eth_getTransactionReceipt", [h])
+        except Exception:  # 几台节点都报错：等一会儿再读
+            r = None
+        if r:
+            return sum(int(l["data"], 16) for l in r.get("logs") or []
+                       if l["address"].lower() == AIL and len(l["topics"]) == 3 and l["topics"][0] == XFER
+                       and l["topics"][1].lower() == otc_t and l["topics"][2].lower() == me_t)
+        if time.time() >= end:
+            return None
+        time.sleep(2)
 
 
 def num(to, data):
@@ -282,24 +304,25 @@ def main():
         return
     ail_bal = lambda: num(AIL, "0x70a08231" + pad(me))
     try:  # 动钱之前先上链核对（核对不了就这轮不发：宁可晚几分钟，不能重复发）
-        bal0 = int(rpc("anubis", "eth_getBalance", [me, "latest"]), 16)
-        # 本机记着锁过 / 发过的、钱包的钱不够发的，这一轮反正不发，不用上链查（链上一查就是 5 天，省时间）
-        scan = [p for p in todo if p["id"] not in st["sent"] and p["id"] not in st.get("ok", {}) and ONE <= wei(p["amt"]) and wei(p["amt"]) + GAS_KEEP <= bal0]
+        # 本机记着锁过 / 发过的不用查（下面按本机记录办）。别的不管钱包的钱够不够都查（复查 2026-11-30）：按网站的账，「可以发」的奖钱包一定够发，
+        # 不够多半是这笔已经发过、网站和本机都没记上——正要靠链上认出来、补记已发；不查的话，过了 5 天链上就查不到了，钱包一补钱就会再发一遍
+        scan = [p for p in todo if p["id"] not in st["sent"] and p["id"] not in st.get("ok", {})]
         onchain, n0 = paid_before(scan, me)
         if n0 is not None and acct:
             NONCE[me] = n0  # 这一轮周榜钱包的交易编号从这里往后排（见 send_tx）
     except Exception as e:
         print(f"⚠️ 发奖前上链核对没成（这轮先不发，下轮再试）：{str(e)[:160]}")
         return
-    scanned = {p["id"] for p in scan}
     for p in todo:
         pid, to, budget = p["id"], p["a"].lower(), wei(p["amt"])
         if pid in onchain:  # 链上已经发过、网站上却还是「可以发」：只补记已发，不再买币、不再转钱
-            h0, n0 = onchain[pid]
-            print(f"⚠️ {pid} 链上已经发过 {TX}{h0}（{n0} AiLGNS），网站上却还是「可以发」：只补记已发，不再转钱")
+            h0, a0 = onchain[pid]
+            print(f"⚠️ {pid} 链上已经发过 {TX}{h0}（{a0} AiLGNS），网站上却还是「可以发」：只补记已发，不再转钱")
             if not dry:
+                st.setdefault("ok", {})[pid] = {"tx": h0, "ail": a0}  # 先记在本机（和每日奖一样）：报网站没成、过了 5 天链上查不到了，也还记得发过
+                save()
                 try:
-                    mark_paid(pid, {"tx": h0, "ail": n0})
+                    mark_paid(pid, {"tx": h0, "ail": a0})
                 except Exception as e:
                     print(f"⚠️ 补记已发没成（下轮再试，也不会再转钱）：{e}")
             continue
@@ -315,12 +338,10 @@ def main():
         if pid in st["sent"] or pid in st.get("ok", {}):
             print(f"{pid} 本机记着已经锁过 / 发过，跳过（锁了没发成的等人工核对）")
             continue
-        if pid not in scanned:  # 没上链核对过的一律不发（上面只是因为钱不够才没查它）
-            print(f"⚠️ 周榜钱包的钱不够发 {pid}（{p['amt']} DAI），这笔先不发")
-            continue
         bal = int(rpc("anubis", "eth_getBalance", [me, "latest"]), 16)
         if budget < ONE or bal < budget + GAS_KEEP:
-            print(f"⚠️ 周榜钱包有 {bal / 1e18:.4f} DAI，不够拿 {p['amt']} DAI 给 {to} 买币，这笔先不发")
+            why = "（按网站的账钱包应该够：多半是有一笔奖已经花了钱、网站上没记成已发，要人工核对）" if budget >= ONE else ""
+            print(f"⚠️ 周榜钱包有 {bal / 1e18:.4f} DAI，不够拿 {p['amt']} DAI 给 {to} 买币，这笔先不发{why}")
             continue
         sells, cap = sells_under_cap(int(time.time()))
         fills, spend = plan(sells, budget)
@@ -336,22 +357,30 @@ def main():
             continue
         st["sent"][pid] = {}  # 锁上了、正要买币
         save()
-        before = ail_bal()
+        before = ail_bal()  # 只留给人工核对时参考；买到多少看每张吃单自己的回执（见 bought）
         if num(DAI, "0xdd62ed3e" + pad(me) + pad(OTC)) < budget:
             send_tx("anubis", acct, DAI, "0x095ea7b3" + pad(OTC) + f"{MAX_U:064x}", "周榜钱包授权 OTC 用 DAI")
+        got, n_ok, unsure = 0, 0, False  # 买到多少枚、几张吃单成交了、有没有成交了却读不到回执的
         for oid, amount, pay, px in fills:
             try:
                 h = send_tx("anubis", acct, OTC, "0x6fe4a448" + f"{oid:064x}" + f"{amount:064x}" + f"{pay:064x}", f"周榜买入 AiLGNS #{oid}")  # fill(id, amount, pay)
                 print(f"吃单 #{oid}：花 {pay / 1e18:.2f} DAI（{px:.3f} DAI/枚） {TX}{h}")
             except Exception as e:  # 被人抢先吃了等情况：跳过这张
                 print(f"吃单 #{oid} 失败，跳过：{str(e)[:120]}")
-        if NONCE.get(me, 0) is None:  # 有吃单结果不确定（等不到回执 / 节点报错）：买到多少说不准，后面要是晚到账，会算到下一个人头上
+                continue
+            n_ok += 1
+            g = bought(h, me)
+            if g is None:
+                unsure = True
+                print(f"⚠️ 吃单 #{oid} 成交了，但一直读不到它的回执，买到多少说不准")
+                break
+            got += g
+        if NONCE.get(me, 0) is None or unsure or (n_ok and got <= 0):  # 有吃单结果不确定（等不到回执 / 节点报错 / 成交了却看不到买到的币）：买到多少说不准
             st["sent"][pid] = {"before": str(before), "a": to, "at": int(time.time())}  # 锁着：不解锁、不转账，等人工核对
             save()
             print(f"⚠️ {pid} 买币时有一笔交易结果不确定，买到多少说不准：这笔先锁着（不解锁、不转账），这一轮周榜不再往下发。等交易上链后要人工核对（买到的 AiLGNS 在周榜钱包里）")
             return
-        got = ail_bal() - before  # 实际到手多少就发多少（吃单手续费 1% 已经扣在里面）
-        if got <= 0:
+        if got <= 0:  # 一张都没成交（卖单都被别人抢先吃了）
             st["sent"].pop(pid, None)  # 一枚都没买到：钱没动，解锁，下轮再来
             save()
             try:
