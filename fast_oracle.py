@@ -84,7 +84,7 @@ def old_void(rid): return bool(OLD_VOID_ROUND) and int(rid) >= OLD_VOID_ROUND
 #   先到先得（按区块、序号）：超出的不算下注，票留在钱包里；每钱包每期 20 张照旧。
 #   余额读的是那个区块的历史余额（本机节点不一定留着旧状态，读不到就换公共节点），两边读到同一个数；都读不到就报错停下，这一轮不记账。
 #   算出来的限额记在 st["capd"][期号]，一期只读一次。
-CAPD_ROUND = None
+CAPD_ROUND = 2993368  # 2026-11-30 14:40（北京）这一期起（站长「开闸」），和网站 lib/fast.js 同一个数
 CAPD_BP = 2000
 def capd_on(rid): return bool(CAPD_ROUND) and int(rid) >= CAPD_ROUND
 def capd_of(bal_wei): return int(bal_wei) * CAPD_BP // 10000 // WINN_PER_TICKET
