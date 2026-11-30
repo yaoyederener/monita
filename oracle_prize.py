@@ -13,6 +13,8 @@
     python oracle_prize.py --dry-run   # 只算，不发交易
 """
 import argparse
+import calendar
+import hashlib
 import json
 import os
 import time
@@ -90,6 +92,60 @@ def pad(a):
 
 def num(to, data):
     return int(rpc("anubis", "eth_call", [{"to": to, "data": data}, "latest"]), 16)
+
+
+XFER = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"  # ERC20 Transfer
+
+
+def tag(pid):
+    """每笔奖专属的「暗号」：转账数量在小数点后第 7 位以后的零头（1 ~ 999999999999 wei，不到 0.000001 枚，约 0.001 DAI）。
+    链上看到这个零头就知道是哪一笔奖发的，不会和同一个人别的日子、同样数量的奖认错（站长 2026-11-30）"""
+    return int(hashlib.sha256(str(pid).encode()).hexdigest(), 16) % (10**12 - 1) + 1
+
+
+def amount_of(p, px_otc):
+    ail = float(p.get("ail") or 0) or p["amt"] / px_otc
+    return int(round(ail * 10**6)) * 10**12 + tag(p["id"])
+
+
+def paid_before(items, pool_addr, latest):
+    """🛡 防重复发（站长 2026-11-30）：发奖前先上链看，奖金钱包是不是已经给这个人转过这笔奖。返回 {奖项编号: 已转的交易哈希}。
+    网站把整份中奖名单存成一个值，几乎同时的另一次写入会把「已发」盖掉，这笔又变回「可以发」，下一轮就会再发一次
+    （11-25 0x45f0056c…、11-30 qyzjxdyh131419.ailgns 各多发过一笔，都是 5～7 分钟后的下一轮）。本机的已发记录也靠不住：
+    状态文件要等整个任务跑完才提交，下一轮（5 分钟后）可能还没看到。所以只信链上：
+    ① 新发的每笔都带这笔奖的暗号（tag），零头对上就是这笔，不会认错；
+    ② 以前发的没有暗号（零头是 0）：只在这一期开奖以后（这天北京 20 点起）找同一个收款人、同样数量的，算这笔发过。
+    一笔转账只认一笔奖。查的范围：名单里最早那一期的北京 20 点起到现在"""
+    want = {}
+    for p in items:
+        ail = float(p.get("ail") or 0)
+        t_rev = calendar.timegm(time.strptime(p["day"], "%Y-%m-%d")) + 12 * 3600  # 这一期开奖之前（北京 20 点；开奖在 21～22 点）
+        want.setdefault(p["a"].lower(), []).append({"id": p["id"], "tag": tag(p["id"]), "old": int(round(ail * 10**6)) * 10**12 if ail > 0 else None, "t": t_rev})
+    if not want:
+        return {}
+    ts = lambda b: int(rpc("anubis", "eth_getBlockByNumber", [hex(b), False])["timestamp"], 16)
+    t_now, back = ts(latest), min(200000, latest - 1)
+    if time.time() - t_now > 120:  # 节点落后（最新的块是两分钟以前的）：可能还看不到刚发出去的那笔，这轮不发
+        raise RuntimeError(f"节点落后 {int(time.time() - t_now)} 秒")
+    rate = back / max(1, t_now - ts(latest - back))  # 每秒几个块（按最近一段算）
+    blk = lambda t: latest - int((t_now - t) * rate)  # 某个时刻大约是哪个块
+    for L in want.values():
+        for w in L:
+            w["b"] = blk(w["t"]) + 600  # 老转账按数量认时只认开奖以后的（多留 10 分钟余量，宁可不认也不认错）
+    x = max(0, blk(min(w["t"] for L in want.values() for w in L)) - 5000)
+    found, tos = {}, ["0x" + pad(a) for a in want]
+    while x <= latest:
+        y = min(latest, x + 4999)
+        for l in rpc("anubis", "eth_getLogs", [{"address": AIL, "fromBlock": hex(x), "toBlock": hex(y), "topics": [XFER, "0x" + pad(pool_addr), tos]}]):
+            to, v, b = ("0x" + l["topics"][2][-40:]).lower(), int(l["data"], 16), int(l["blockNumber"], 16)
+            ws = [w for w in want.get(to, []) if w["id"] not in found]
+            hit = next((w for w in ws if v % 10**12 == w["tag"]), None)  # ① 暗号对上
+            if not hit and v % 10**12 == 0:  # ② 没暗号的老转账：同样数量、开奖以后
+                hit = next((w for w in ws if w["old"] == v and b >= w["b"]), None)
+            if hit:
+                found[hit["id"]] = l["transactionHash"]
+        x = y + 1
+    return found
 
 
 def http(url, body=None):
@@ -487,9 +543,25 @@ def main():
         px_otc = r_dai / r_ail
     if key:
         todo = http(SITE + "?pay=1&key=" + key).get("pay", [])
+        already = {}
+        if todo:
+            try:
+                already = paid_before(todo, pool_addr, latest)
+            except Exception as e:  # 核对不了就这轮不发：宁可晚几分钟，不能重复发
+                print(f"⚠️ 发奖前上链核对没成（这轮先不发，下轮再试）：{str(e)[:160]}")
+                todo = []
         for p in todo:
+            if p["id"] in already:  # 链上已经发过、网站上却还是「可以发」：只补记已发，不再转钱
+                h0 = already[p["id"]]
+                print(f"⚠️ {p['name']}（{p['id']}）链上已经发过 {TX}{h0}，网站上却还是「可以发」：只补记已发，不再转钱")
+                if not dry:
+                    try:
+                        http(SITE, {"action": "paid", "id": p["id"], "tx": h0, "key": key, "ail": round(float(p.get("ail") or 0), 6)})
+                    except Exception as e:
+                        print(f"⚠️ 补记已发没成（下轮再试，也不会再转钱）：{e}")
+                continue
             ail = float(p.get("ail") or 0) or p["amt"] / px_otc
-            n = int(round(ail * 10**6)) * 10**12
+            n = amount_of(p, px_otc)  # 带这笔奖的暗号（见 tag）
             if not pool or dry:
                 short.append(f"{p['name']} {ail:.6f} AiLGNS（dry-run）")
                 continue
@@ -504,9 +576,10 @@ def main():
                 short.append(f"{p['name']} {ail:.6f} AiLGNS（奖池只有 {have / 1e18:.6f}，下轮再发）")
                 continue
             h = send_tx("anubis", pool, AIL, "0xa9059cbb" + pad(p["a"]) + f"{n:064x}", "发预言家奖金")
-            http(SITE, {"action": "paid", "id": p["id"], "tx": h, "key": key, "ail": round(n / 1e18, 6)})
-            st["paid"] = (st.get("paid") or [])[-200:] + [{"id": p["id"], "amt": p["amt"], "ail": round(n / 1e18, 6), "tx": h}]
-            sent.append(f"{p['day']} { {'jackpot': '🔮 神算子', 'closest': '👁 天眼通', 'second': '🌿 地灵通', 'king': '💰 贡献王', 'daily': '🎯 每日前三'}.get(p['kind'], p['kind']) } {p['name']}：{n / 1e18:.6f} AiLGNS（≈ {p['amt']} DAI） {TX}{h}")
+            ail6 = (n // 10**12) / 10**6  # 不带暗号零头的枚数
+            http(SITE, {"action": "paid", "id": p["id"], "tx": h, "key": key, "ail": ail6})
+            st["paid"] = (st.get("paid") or [])[-200:] + [{"id": p["id"], "amt": p["amt"], "ail": ail6, "tx": h}]
+            sent.append(f"{p['day']} { {'jackpot': '🔮 神算子', 'closest': '👁 天眼通', 'second': '🌿 地灵通', 'king': '💰 贡献王', 'daily': '🎯 每日前三'}.get(p['kind'], p['kind']) } {p['name']}：{ail6:.6f} AiLGNS（≈ {p['amt']} DAI） {TX}{h}")
     # ⑤ 发完奖，剩下的闲置 DAI 挂成买单（奖池换币）
     if pool:
         try:

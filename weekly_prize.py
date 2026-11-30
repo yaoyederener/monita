@@ -22,6 +22,8 @@
 import argparse
 import json
 import os
+import calendar
+import hashlib
 import time
 import urllib.request
 
@@ -46,6 +48,63 @@ MAX_U = (1 << 256) - 1
 
 def pad(a):
     return a.lower().replace("0x", "").rjust(64, "0")
+
+
+XFER = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"  # ERC20 Transfer
+
+
+def tag(pid):
+    """每笔周奖专属的「暗号」：转账数量在小数点后第 7 位以后的零头（和 oracle_prize.py 同一个办法）。链上看到就知道是哪一笔奖"""
+    return int(hashlib.sha256(str(pid).encode()).hexdigest(), 16) % (10**12 - 1) + 1
+
+
+def cyc_end(pid):
+    """这一周结束（北京时间下周一 0 点）的时间戳；pid 形如 wk:2026-11-23:0x…"""
+    return calendar.timegm(time.strptime(str(pid).split(":")[1], "%Y-%m-%d")) - 8 * 3600 + 7 * 86400
+
+
+def paid_before(items, pool, latest):
+    """🛡 防重复发（站长 2026-11-30，和 oracle_prize.py 同一个办法）：网站名单上的「锁 / 已发」可能被几乎同时的另一次写入盖掉，
+    本机状态文件要等整个任务跑完才提交、下一轮未必看得到，所以动钱之前只信链上。返回 {奖项编号: (交易哈希, 枚数)}：
+    ① 新发的每笔都带这笔奖的暗号（tag），零头对上就是这笔；
+    ② 以前发的没有暗号：这一周结束后 10 天内、给同一个收款人的转账算这笔发过——但零头是这个人别的周的暗号的不算（那是别的周发的）。
+    一笔转账只认一笔奖"""
+    want = {}
+    for p in items:
+        want.setdefault(p["a"].lower(), []).append({"id": p["id"], "tag": tag(p["id"]), "t": cyc_end(p["id"])})
+    if not want:
+        return {}
+    first = calendar.timegm(time.strptime("2026-11-09", "%Y-%m-%d")) - 8 * 3600  # 周榜开始前一周的周一
+    def other_tags(addr):  # 这个人每一周（周榜开始到下周）的暗号
+        out, t = set(), first
+        while t < time.time() + 14 * 86400:
+            out.add(tag("wk:" + time.strftime("%Y-%m-%d", time.gmtime(t + 8 * 3600)) + ":" + addr))
+            t += 7 * 86400
+        return out
+    ts = lambda b: int(rpc("anubis", "eth_getBlockByNumber", [hex(b), False])["timestamp"], 16)
+    t_now, back = ts(latest), min(200000, latest - 1)
+    if time.time() - t_now > 120:  # 节点落后（最新的块是两分钟以前的）：可能还看不到刚发出去的那笔，这轮不发
+        raise RuntimeError(f"节点落后 {int(time.time() - t_now)} 秒")
+    rate = back / max(1, t_now - ts(latest - back))
+    blk = lambda t: latest - int((t_now - t) * rate)
+    for addr, L in want.items():
+        tags = other_tags(addr)
+        for w in L:
+            w["b0"], w["b1"], w["others"] = blk(w["t"]) - 600, blk(w["t"] + 10 * 86400), tags - {w["tag"]}
+    x, found = max(0, blk(min(w["t"] for L in want.values() for w in L)) - 5000), {}
+    tos = ["0x" + pad(a) for a in want]
+    while x <= latest:
+        y = min(latest, x + 4999)
+        for l in rpc("anubis", "eth_getLogs", [{"address": AIL, "fromBlock": hex(x), "toBlock": hex(y), "topics": [XFER, "0x" + pad(pool), tos]}]):
+            to, v, b = ("0x" + l["topics"][2][-40:]).lower(), int(l["data"], 16), int(l["blockNumber"], 16)
+            ws = [w for w in want.get(to, []) if w["id"] not in found]
+            hit = next((w for w in ws if v % 10**12 == w["tag"]), None)  # ① 暗号对上
+            if not hit:  # ② 老转账：这一周结束后 10 天内，零头不是这个人别的周的暗号
+                hit = next((w for w in ws if w["b0"] <= b <= w["b1"] and v % 10**12 not in w["others"]), None)
+            if hit:
+                found[hit["id"]] = (l["transactionHash"], round(v / 1e18, 6))
+        x = y + 1
+    return found
 
 
 def http(url, body=None):
@@ -180,8 +239,22 @@ def main():
         print(f"⚠️ WEEKLY_KEY 对应的钱包 {me} 和网站登记的周榜钱包 {pool or '（没填）'} 不是同一个，不发")
         return
     ail_bal = lambda: num(AIL, "0x70a08231" + pad(me))
+    try:  # 动钱之前先上链核对（核对不了就这轮不发：宁可晚几分钟，不能重复发）
+        onchain = paid_before(todo, me, int(rpc("anubis", "eth_blockNumber", []), 16))
+    except Exception as e:
+        print(f"⚠️ 发奖前上链核对没成（这轮先不发，下轮再试）：{str(e)[:160]}")
+        return
     for p in todo:
         pid, to, budget = p["id"], p["a"].lower(), wei(p["amt"])
+        if pid in onchain:  # 链上已经发过、网站上却还是「可以发」：只补记已发，不再买币、不再转钱
+            h0, n0 = onchain[pid]
+            print(f"⚠️ {pid} 链上已经发过 {TX}{h0}（{n0} AiLGNS），网站上却还是「可以发」：只补记已发，不再转钱")
+            if not dry:
+                try:
+                    mark_paid(pid, {"tx": h0, "ail": n0})
+                except Exception as e:
+                    print(f"⚠️ 补记已发没成（下轮再试，也不会再转钱）：{e}")
+            continue
         if pid in st["sent"] or pid in st.get("ok", {}):
             print(f"{pid} 本机记着已经锁过 / 发过，跳过（锁了没发成的等人工核对）")
             continue
@@ -222,8 +295,9 @@ def main():
                 print(f"⚠️ 解锁没成：{e}")
             print(f"{pid} 这轮一枚都没买到（卖单被抢了），已解锁，下轮再发")
             continue
-        h = send_tx("anubis", acct, AIL, "0xa9059cbb" + pad(to) + f"{got:064x}", "周榜奖金")
-        rec = {"tx": h, "ail": round(got / 1e18, 6)}
+        amt = (got // 10**12 - 1) * 10**12 + tag(pid) if got > 2 * 10**12 else got  # 带这笔奖的暗号（见 tag）：比买到的少不到 0.000002 枚，零头留在周榜钱包
+        h = send_tx("anubis", acct, AIL, "0xa9059cbb" + pad(to) + f"{amt:064x}", "周榜奖金")
+        rec = {"tx": h, "ail": round(amt / 1e18, 6)}
         st["sent"][pid] = rec
         save()  # 币一转出去马上存，后面出错也不会忘
         print(f"周榜奖金：{rec['ail']} AiLGNS（{p['amt']} DAI 买的）→ {to} {TX}{h}")
