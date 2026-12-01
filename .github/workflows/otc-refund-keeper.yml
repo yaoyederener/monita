@@ -234,6 +234,17 @@ jobs:
           PYTHONUNBUFFERED: "1"
         run: python -u weekly_prize.py
 
+      # 🎁 创世域名分红（站长 2026-12-01 方案 2）：叫网站开奖（奖池满 500 DAI 封榜 → 区块哈希抽签）+ 从分红奖池钱包发 AiLGNS。
+      #   没配 GEN_POOL_KEY（分红奖池钱包 0xf1a8…6c2 的私钥，站长自己放进 GitHub Secret）时只开奖、不发钱
+      - name: Genesis dividend - draw and pay from the dividend pool wallet
+        if: always()
+        continue-on-error: true
+        env:
+          GEN_POOL_KEY: ${{ secrets.GEN_POOL_KEY }}
+          BACKUP_KEY: ${{ secrets.BACKUP_KEY }}
+          PYTHONUNBUFFERED: "1"
+        run: python -u gen_prize.py
+
       # ⚡ 极速预言家的结算发奖挪到下面单独的 fast 任务里了（站长 2026-11-14「做成秒发」）：这里不再跑，免得两处同时发奖
 
       # 🤖 代注册、代烧机器人挪到上面单独的 reg 任务里了（站长 2026-11-14：代点要快）：这里不再跑，免得两处同时用同一个钱包发交易
@@ -356,7 +367,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           # 一个一个加：某个文件还没生成时（比如 gas_alert.json），不能连累别的状态文件都存不上（之前就因为这样每 5 分钟重发一次邮件）
-          for f in data/otc_broadcast.json data/fee_split.json data/buyback.json data/oracle_prize.json data/weekly_prize.json data/fast_oracle.json data/kv_backup.json data/site_guard.json data/gas_alert.json data/polygon_bridge.json data/arb.json data/order_seen.json data/bid_maker.json; do
+          for f in data/otc_broadcast.json data/fee_split.json data/buyback.json data/oracle_prize.json data/weekly_prize.json data/gen_prize.json data/fast_oracle.json data/kv_backup.json data/site_guard.json data/gas_alert.json data/polygon_bridge.json data/arb.json data/order_seen.json data/bid_maker.json; do
             if [ -f "$f" ]; then git add "$f"; fi
           done
           git diff --cached --quiet && exit 0
