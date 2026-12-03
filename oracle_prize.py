@@ -72,6 +72,16 @@ FAST_BPS2 = 9500
 #   这是单独的一条：TAKE_FROM_SOURCE 仍是 False（普通域名费的 70% 还是不自动转）。想停这一条：把 TAKE_JP 改成 False。
 TAKE_JP = True
 JP_BPS = 9500
+# 🌐 站长 2026-12-03：「按 30% 恢复」。每日奖池几乎不涨：自动进池的只剩每日入口 / 神算子领奖那点注册费（11 天约 204 DAI），每晚前三却要发 60。
+#   REG_GATE 这个区块起，【域名页普通注册 / 续费里用 DAI 付的】域名费（不是极速票、不是每日入口或神算子领奖的注册），
+#   30% 自动从收款钱包转进每日奖池钱包，70% 留在收款钱包。用 AiLGNS / LGNS 付的不算（不拿站长的 DAI 去垫别的币）。
+#   这之前留在钱包里的（not_moved_*）一概不追。
+#   和上面神算子那条进的是同一个钱包，所以合成一本账、一起转：该转 = jp_income × 95% + reg_income × 30% − 开闸后链上已转（jp_moved）。
+#   TAKE_FROM_SOURCE 仍是 False（老的 70% 那条没恢复）；给站长看的「按老规矩还该转多少」里，这部分只再记 40%（70% − 已自动转的 30%）。
+#   想停这一条：把 TAKE_REG 改成 False（之后的注册费不再记进 reg_income；已经记下的照旧算在「该转」里，不会倒扣神算子那条）。
+TAKE_REG = True
+REG_GATE = 20702331  # 2026-12-03 16:18 BJ
+REG_BPS = 3000
 GAS_KEEP = 2 * 10**18  # 站长 2026-11-13：从谷歌社交账号钱包转 DAI 时给它留 2 DAI 当 Gas（DAI 就是 Anubis 的 Gas 币）。之前欠款没补齐时会把它拿到 0，站长自己发不出交易
 BUY_CAP = 1.5  # 买入限价：单价不高于 DEX 现价 × 1.5（和网站预言机封顶一致）
 # 🪧 站长 2026-11-07 定：奖池换币不再吃卖单，改成在 OTC 挂买单（挂在买一上面一点点），等人来卖：不付 1% 手续费、不吃别人的价，盘口还多一层真实买方深度。
@@ -237,6 +247,7 @@ def main():
     flow_moved_new = 0  # FLOW_START 之后「收款钱包 → 极速奖池」的转账（链上）
     flow2_cost = 0  # FLOW2_START（2026-11-20 恢复自动转）之后的票款：95% 进极速奖池
     jp_cost = 0  # 神算子领奖用的注册费（JP_GATE 之后）：95% 进每日大奖奖池
+    reg_cost = 0  # 普通域名费里用 DAI 付的（REG_GATE 之后）：30% 进每日奖池
     lgns_cost = 0  # 用 LGNS 付的域名费（按 DAI 标价）：只统计，不留奖金
     # 极速新规则（V2_START 生效后）：一个注册算不算票，要看同一个钱包后面 600 个区块里有没有再注册一个。
     # 所以域名收入的账晚 600 个区块（约 10 分钟）再记，等能看清了再分「进极速池」还是「进每日奖池」。
@@ -278,6 +289,8 @@ def main():
                     jp_cost += cost  # 神算子领奖用的注册费：95% 进每日大奖奖池（不再算进下面「应留 70%」那本账）
                 else:
                     new_cost += cost
+                    if TAKE_REG and REG_GATE and int(l["blockNumber"], 16) >= REG_GATE and "0x" + l["topics"][2][26:] == DAI:
+                        reg_cost += cost  # 普通注册 / 续费、用 DAI 付的：30% 自动进每日奖池（见 REG_GATE）
         if FAST_START and st.get("fast_chain") and end >= FAST_START:
             fast_moved_new += fast_moved_in(max(b, FAST_START), end)
         st["scanned_to"] = end
@@ -312,6 +325,7 @@ def main():
     st["fast2_owed"] = str(fast2_owe)
     # 🏆 神算子领奖注册费的 95% → 每日大奖奖池。数法和上面极速那条一样：「已转」每一轮数到最新区块，免得刚转的那笔下一轮又转一遍。
     st["jp_income"] = str(int(st.get("jp_income", "0")) + jp_cost)
+    st["reg_income"] = str(int(st.get("reg_income", "0")) + reg_cost)
     jp_owe = 0
     if JP_GATE and latest >= JP_GATE:
         mj_from = max(JP_GATE, int(st.get("jp_moved_to", JP_GATE - 1)) + 1)
@@ -327,9 +341,10 @@ def main():
             st["jp_moved"] = str(int(st.get("jp_moved", "0")) + got)
             st["jp_moved_to"] = latest
         if st["scanned_to"] >= JP_GATE:
-            jp_owe = max(0, int(st["jp_income"]) * JP_BPS // 10000 - int(st.get("jp_moved", "0")))
-        if jp_cost or jp_owe:
-            print(f"每日大奖奖池（神算子领奖注册费 95%）：累计 {int(st['jp_income']) / 1e18:.2f} DAI，应转 {int(st['jp_income']) * JP_BPS / 10000 / 1e18:.2f}，已转 {int(st.get('jp_moved', '0')) / 1e18:.2f}，这一轮该转 {jp_owe / 1e18:.2f}")
+            jp_should = int(st["jp_income"]) * JP_BPS // 10000 + int(st["reg_income"]) * REG_BPS // 10000
+            jp_owe = max(0, jp_should - int(st.get("jp_moved", "0")))
+        if jp_cost or reg_cost or jp_owe:
+            print(f"每日奖池自动进账：神算子领奖 / 每日入口注册费累计 {int(st['jp_income']) / 1e18:.2f} DAI × 95% + 普通注册费（DAI 付）累计 {int(st['reg_income']) / 1e18:.2f} DAI × 30% = 应转 {(int(st['jp_income']) * JP_BPS // 10000 + int(st['reg_income']) * REG_BPS // 10000) / 1e18:.2f}，已转 {int(st.get('jp_moved', '0')) / 1e18:.2f}，这一轮该转 {jp_owe / 1e18:.2f}")
     st["jp_owed"] = str(jp_owe)
     if st.get("fast_chain") and st["scanned_to"] >= FLOW_START:
         # 💰 FLOW_START 之后：每一笔票款都转 90%，只看这之后的票款和这之后已转的；之前多转进奖池的钱不再抵账，留在池里当储备
@@ -344,7 +359,7 @@ def main():
         st["fast_owed"] = str(int(st.get("fast_owed", "0")) + fast_cost * FAST_BPS // 10000)
     if fast_cost:
         print(f"极速预言家票款 {fast_cost / 1e18:.2f} DAI → 90% 应转极速资金池 {fast_cost * FAST_BPS / 10000 / 1e18:.2f}")
-    owed = int(st["owed"]) + new_cost * SHARE_BPS // 10000
+    owed = int(st["owed"]) + new_cost * SHARE_BPS // 10000 - reg_cost * REG_BPS // 10000  # reg_cost 那部分的 30% 已经走自动转了
     if not st.get("owed_cleared"):  # 站长 2026-11-07：之前欠奖池的一笔勾销，只留从现在起每笔域名收入的 70%
         owed = new_cost * SHARE_BPS // 10000
         st["to_pool_dai"] = st["to_pool_ail"] = "0"
@@ -441,8 +456,8 @@ def main():
             if n > 10**17:
                 st["jp_last"] = {"n": str(n), "base": st.get("jp_moved", "0"), "t": now_ts}
                 save()  # 先记下「要转这一笔」，再发交易
-                h = send_tx("anubis", keeper, DAI, "0x23b872dd" + pad(SOURCE) + pad(POOL_ADDR) + f"{n:064x}", "神算子领奖注册费 95% 转入每日大奖奖池")
-                print(f"每日大奖奖池：{n / 1e18:.2f} DAI 已转入 {POOL_ADDR}（神算子领奖注册费的 95%）{TX}{h}")
+                h = send_tx("anubis", keeper, DAI, "0x23b872dd" + pad(SOURCE) + pad(POOL_ADDR) + f"{n:064x}", "每日奖池自动进账（神算子领奖 / 每日入口注册费 95% + 普通注册费 30%）")
+                print(f"每日大奖奖池：{n / 1e18:.2f} DAI 已转入 {POOL_ADDR}（神算子领奖 / 每日入口注册费的 95% + 普通注册费的 30%）{TX}{h}")
             else:
                 print(f"⚠️ 每日大奖奖池该转 {jp_owe / 1e18:.2f} DAI 没转成（授权 {allow / 1e18:.2f}，留 Gas 后钱包能转 {have / 1e18:.2f}），等钱包里有 DAI 下轮再转")
     for tok, key in ((DAI, "to_pool_dai"), (AIL, "to_pool_ail")):
