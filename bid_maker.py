@@ -178,7 +178,31 @@ SLACK = float(os.environ.get("BID_SELL_SLACK", "0.003"))
 # 机器人的买单就挂在这条线往上一分钱（和网页上的买单指导价同一个数），不再留余量。实测到手率约 0.9670～0.9671，所以这头大致打平、
 # 行情往下跳时会小亏（由上面的 SLACK 兜着），1% 手续费照常进收入钱包。不设 BID_LINE 就还是「到手价 × (1 − MARGIN)」
 LINE = float(os.environ.get("BID_LINE", "0") or 0)
-STUCK_MAX = int(os.environ.get("BID_STUCK_MAX", "600"))
+# 站长 2026-12-03「准备第 2 步」：机器人换单太勤（链上 2 小时挂了 110 张，107 张没人吃就撤了，一张单只挂 1 分钟左右），
+# 客户点单 / 扫单时老碰上「单刚被撤换」。原因是「价还对不对」的带子太窄：旧单的价比该挂的价高 0.05 以上（行情跌了）
+# 或低 0.15 以上（行情涨了）就撤掉重挂——池子价动 0.02% 就要换一次。
+#   · 跌的方向不放：旧单的价高过该挂的价 = 高价接货，转手去 DEX 卖就亏。还是高 0.05 就换，一分不让
+#   · 涨的方向可以放：旧单的价低于该挂的价，只是出价暂时保守一点，机器人不亏。
+#     BID_LAG = 旧单最多可以比该挂的价低百分之多少还留着（0.001 = 0.1%）
+#   拿池子 24 小时的价格（3.1 万次变动）算过（换一次价 = 撤 N 张 + 挂 N 张）：
+#     老规矩 486 次；BID_LAG=0.001 → 84 次（少 83%），旧单平均比该挂的价低 0.35 DAI、最多低 0.86；
+#     BID_LAG=0.002 → 21 次（少 96%），平均低 0.70、最多低 1.72。
+#   只放宽涨的方向，跌的方向换单也跟着少：单子平时挂得低一点，行情回落一点还够不着「太高」那条线。
+#   不设 / 设 0 = 老规矩（低 0.15 就换）。最多认 0.5%（写错成 0.1 这种也只按 0.005 算）。只对 BID_LINE 那种挂法生效
+LAG = min(0.005, max(0.0, float(os.environ.get("BID_LAG", "0") or 0)))
+KEEP_UP, KEEP_DOWN = 0.05, 0.15
+
+
+def keep_band(bid):
+    """旧买单的价和该挂的价（bid）差多少以内还留着：返回（最多高多少, 最多低多少），单位 DAI"""
+    return KEEP_UP, max(KEEP_DOWN, bid * LAG)
+
+
+if LAG and LINE:  # 启动时写一行，日志里能看出新规矩生效了
+    print(f"[实盘] 少换单：行情涨了，旧买单比该挂的价低 {LAG * 100:.2f}% 以内不换；行情跌了照旧，高 {KEEP_UP:.2f} 就换", flush=True)
+
+
+STUCK_MAX =int(os.environ.get("BID_STUCK_MAX", "600"))
 # 2026-11-17 16:48（北京）起 Anubis 链变慢：平时约 1 秒一个块，那天变成约 20 秒一个块。撤单交易 1 分钟没确认 → 当时的规矩是直接停机，
 # 结果机器人停了一个多小时，站长来问才知道。现在：① 链慢（最近 20 个块平均超过 SLOW_BLOCK 秒，或最新的块已经是 1 分钟前的）就把单撤掉、先不挂，
 # 链恢复了自己接着干，不用人管；② 撤单没确认不再直接停机，下一轮再试，连着 CANCEL_MAX 次都不行才停
@@ -413,8 +437,9 @@ def live(st):
     cap = int(SIZE * bid * 1e18)
     if SPLIT > 1:
         return keep_split(st, mine, bid, net, cap, dai, left_ail, equity, others_bid, others_ask, now, tx, cancel_all, halt)
-    if LINE:  # 挂在线上：比该挂的价高出 5 分钱以上（行情跌了）或低了 0.15 以上（掉到线下面去了）就撤掉重挂
-        ok = [m for m in mine if m[3] - now > 600 and -0.15 <= m[1] - bid <= 0.05]
+    if LINE:  # 挂在线上：比该挂的价高出 5 分钱以上（行情跌了）或低得太多（掉到线下面去了：老规矩 0.15，设了 BID_LAG 按它算）就撤掉重挂
+        up, down = keep_band(bid)
+        ok = [m for m in mine if m[3] - now > 600 and -down <= m[1] - bid <= up]
     else:
         ok = [m for m in mine if m[3] - now > 600 and abs(m[1] - bid) / bid <= 0.0005 and m[1] <= net * (1 - MARGIN / 2)]
     bad = [m for m in mine if m not in ok]
@@ -468,7 +493,8 @@ def is_ok(m, bid, net, now):
     if m[3] - now <= 600:
         return False
     if LINE:
-        return -0.15 <= m[1] - bid <= 0.05
+        up, down = keep_band(bid)
+        return -down <= m[1] - bid <= up
     return abs(m[1] - bid) / bid <= 0.0005 and m[1] <= net * (1 - MARGIN / 2)
 
 
