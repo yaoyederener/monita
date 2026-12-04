@@ -217,6 +217,32 @@ CANCEL_MAX = 20
 # BID_SELL_CHUNK 不设 / 设 0 = 老办法（一笔卖光）
 CHUNK = float(os.environ.get("BID_SELL_CHUNK", "0") or 0)
 CHUNK_WEI = int(round(CHUNK * 1e6)) * 10**12
+# 站长 2026-12-03「接上级要求」：链上浏览器里每笔卖出「进池子的那一行」要正好显示 0.01 → BID_SELL_NET=0.01。
+#   代币扣税的算法（2026-12-03 链上核过最近 2 万个块 4,260 笔卖出，能分辨的 1,613 笔全部符合）：
+#       税 = 卖出数量 × 3 ÷ 100，向下取整（最小单位）；进池子的 = 卖出数量 − 税
+#   所以要进池子的正好是 0.01 枚，每笔得卖 0.010309278350515463 枚（税 0.000309278350515463）。
+#   0.010309 这种四舍五入的数不行：进池子的会变成 0.00999973。
+# BID_SELL_NET 设了就按它反推每笔卖多少，优先于 BID_SELL_CHUNK；不设 = 照 BID_SELL_CHUNK
+def chunk_for_net(net_wei):
+    """卖多少（最小单位），扣完 3% 税后进池子的正好是 net_wei；找不到返回 0。"""
+    base = net_wei * 100 // 97
+    for a in range(max(1, base - 3), base + 4):
+        if a - a * 3 // 100 == net_wei:
+            return a
+    return 0
+SELL_NET = (os.environ.get("BID_SELL_NET", "") or "").strip()
+if SELL_NET:
+    try:
+        from decimal import Decimal
+        _net = int(Decimal(SELL_NET) * 10**18)
+        _amt = chunk_for_net(_net) if 10**15 <= _net <= 10**19 else 0   # 只认 0.001～10 枚，写错了不生效
+    except Exception:
+        _amt = 0
+    if _amt:
+        CHUNK_WEI = _amt
+        CHUNK = _amt / 1e18
+    else:
+        print(f"[实盘] BID_SELL_NET={SELL_NET!r} 看不懂或超出范围，没生效，照 BID_SELL_CHUNK")
 CHUNK_ROUND = int(os.environ.get("BID_CHUNK_ROUND", "10"))
 SELL_MIN = CHUNK_WEI or MIN_SELL   # 手里的币到这个数才去卖（常驻版也用它判断「有币要处理」）
 SELL_FAIL_MAX = 3                  # 分笔卖时交易多了十倍，节点偶尔抖一下很正常：连着 3 次不成才按「卖不掉」处理（撤单、等、停机）
@@ -372,7 +398,7 @@ def live(st):
         st["trades"] = (st.get("trades", []) + [{"t": now, "coins": round(coins, 6), "cost": round(cost_px, 3), "back": round(back, 3), "pnl": round(pnl, 3)}])[-200:]
         rate = back / (coins * r_dai / r_tok)
         left = (ail - amt) / 1e18
-        print(f"[实盘] 卖出 {coins:.4f} 枚：成本每枚 {cost_px:.2f}，到手 {back:.2f} DAI，这头 {pnl:+.2f} DAI（实际到手率 {rate:.4f}）" + (f" · 手里还剩 {left:.4f} 枚" if CHUNK_WEI else ""))
+        print(f"[实盘] 卖出 {coins:.6f} 枚：成本每枚 {cost_px:.2f}，到手 {back:.2f} DAI，这头 {pnl:+.2f} DAI（实际到手率 {rate:.4f}）" + (f" · 手里还剩 {left:.4f} 枚" if CHUNK_WEI else ""))
         st["sell_rate"] = round(rate, 4)
         if rate < 0.962 and coins >= 0.05:  # 极小的单（0.002 枚这种）到手率会因取整低到 0.965 左右，不拿它判停机；卖出本身有「不低于成本」兜底
             return halt(f"DEX 实际到手率 {rate:.4f}，比预期的 0.967 低，先停下来查原因", mine)
