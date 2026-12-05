@@ -7,6 +7,7 @@
 需要的环境变量（发送时）：BOT_TOKEN、CHAT_ID
 """
 import argparse
+import gzip
 import json
 import os
 import sys
@@ -76,9 +77,15 @@ def rpc(method, params):
             req = urllib.request.Request(
                 url,
                 json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode(),
-                {"Content-Type": "application/json", "User-Agent": "ailgns-monitor"},
+                # 带上 Accept-Encoding: gzip（2026-12-06）：节点回的十六进制数据能压到十几分之一。香港机上的撮合机器人每轮读两个市场各 1000 张挂单，
+                #   不压缩每轮 875KB、一天约 16GB，把香港机每月 500GB 的流量吃掉七成；压缩后每轮约 50KB
+                {"Content-Type": "application/json", "User-Agent": "ailgns-monitor", "Accept-Encoding": "gzip"},
             )
-            r = json.load(urllib.request.urlopen(req, timeout=10 if url in LOCAL_RPCS else 60))
+            resp = urllib.request.urlopen(req, timeout=10 if url in LOCAL_RPCS else 60)
+            body = resp.read()
+            if (resp.headers.get("Content-Encoding") or "").lower() == "gzip":  # 节点没压缩（比如本机节点）就原样用
+                body = gzip.decompress(body)
+            r = json.loads(body)
             if "error" in r:
                 raise RuntimeError(r["error"])
             n, head = _height(method, params, r["result"])
