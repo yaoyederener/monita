@@ -7,14 +7,6 @@ on:
         description: "立刻往 DeBox 群发一条挂单播报（测试）"
         type: boolean
         default: false
-      kv_backup:
-        description: "立刻备份一次 KV 并发邮件"
-        type: boolean
-        default: false
-      mail_test:
-        description: "立刻发一封测试邮件"
-        type: boolean
-        default: false
 
   # 定时由 Cloudflare 定时器触发（cloudflare/cron-worker.js），GitHub 自带的 schedule 被严重限流
 
@@ -61,9 +53,6 @@ jobs:
         shell: bash
         env:
           FAST_POOL_KEY: ${{ secrets.FAST_POOL_KEY }}
-          SMTP_USER: ${{ secrets.SMTP_USER }}
-          SMTP_PASS: ${{ secrets.SMTP_PASS }}
-          OPS_EMAILS: ${{ secrets.OPS_EMAILS }}
           PYTHONUNBUFFERED: "1"
         run: |
           now=$(date +%s); since=$(( now % 600 )); to_end=$(( 600 - since ))
@@ -181,13 +170,7 @@ jobs:
           PYTHONUNBUFFERED: "1"
         run: python -u otc_refund_keeper.py
 
-      - name: Send a test email
-        if: ${{ inputs.mail_test }}
-        env:
-          SMTP_USER: ${{ secrets.SMTP_USER }}
-          SMTP_PASS: ${{ secrets.SMTP_PASS }}
-          NOTIFY_EMAIL: ${{ secrets.NOTIFY_EMAIL }}
-        run: python -c "import notify_mail; ok = notify_mail.send('AiLGNS 服务站：测试邮件', '邮件通知已经设置好了。以后有新挂单、收到付款、完成分账，都会发到这个邮箱。'); raise SystemExit(0 if ok else 1)"
+      # 站长 2026-12-19：已全面停用邮箱通知与邮件 KV 备份（KV 备份改至 Mac mini 本地）
 
       # 站长 2026-11-07：分账暂停（要加人、改比例，改成链下分账表后再开）。收入照常进收款钱包 0xedb9，只是不分。
       # 恢复：GitHub 仓库 Settings → Secrets and variables → Actions → Variables 新建 SPLIT_ON = 1
@@ -196,10 +179,6 @@ jobs:
         continue-on-error: true
         env:
           OTC_KEEPER_KEY: ${{ secrets.OTC_KEEPER_KEY }}
-          SMTP_USER: ${{ secrets.SMTP_USER }}
-          SMTP_PASS: ${{ secrets.SMTP_PASS }}
-          NOTIFY_EMAIL: ${{ secrets.NOTIFY_EMAIL }}
-          OPS_EMAILS: ${{ secrets.OPS_EMAILS }}
           PYTHONUNBUFFERED: "1"
         run: python -u otc_fee_split.py
 
@@ -218,9 +197,6 @@ jobs:
           OTC_KEEPER_KEY: ${{ secrets.OTC_KEEPER_KEY }}
           POOL_KEY: ${{ secrets.POOL_KEY }}
           BACKUP_KEY: ${{ secrets.BACKUP_KEY }}
-          SMTP_USER: ${{ secrets.SMTP_USER }}
-          SMTP_PASS: ${{ secrets.SMTP_PASS }}
-          OPS_EMAILS: ${{ secrets.OPS_EMAILS }}
           PYTHONUNBUFFERED: "1"
         run: python -u oracle_prize.py
 
@@ -270,9 +246,6 @@ jobs:
         continue-on-error: true
         env:
           OTC_KEEPER_KEY: ${{ secrets.OTC_KEEPER_KEY }}
-          SMTP_USER: ${{ secrets.SMTP_USER }}
-          SMTP_PASS: ${{ secrets.SMTP_PASS }}
-          OPS_EMAILS: ${{ secrets.OPS_EMAILS }}
           PYTHONUNBUFFERED: "1"
         run: python -u otc_buyback.py
 
@@ -305,9 +278,6 @@ jobs:
         continue-on-error: true
         env:
           OTC_KEEPER_KEY: ${{ secrets.OTC_KEEPER_KEY }}
-          SMTP_USER: ${{ secrets.SMTP_USER }}
-          SMTP_PASS: ${{ secrets.SMTP_PASS }}
-          OPS_EMAILS: ${{ secrets.OPS_EMAILS }}
           PYTHONUNBUFFERED: "1"
         run: python -u polygon_bridge.py
 
@@ -320,32 +290,14 @@ jobs:
           DEBOX_API_SECRET: ${{ secrets.DEBOX_API_SECRET }}
           DEBOX_GROUP_ID: ${{ secrets.DEBOX_GROUP_ID }}
           DEBOX_SUMMARY_HOURS: ${{ vars.DEBOX_SUMMARY_HOURS }}
-          SMTP_USER: ${{ secrets.SMTP_USER }}
-          SMTP_PASS: ${{ secrets.SMTP_PASS }}
-          NOTIFY_EMAIL: ${{ secrets.NOTIFY_EMAIL }}
           PYTHONUNBUFFERED: "1"
         shell: bash
         run: python -u otc_debox_broadcast.py ${{ inputs.debox_test && '--test' || '' }}
-
-      - name: Daily KV backup by email (members, VIP transfers, pixel board)
-        if: always()
-        continue-on-error: true
-        env:
-          BACKUP_KEY: ${{ secrets.BACKUP_KEY }}
-          SMTP_USER: ${{ secrets.SMTP_USER }}
-          SMTP_PASS: ${{ secrets.SMTP_PASS }}
-          NOTIFY_EMAIL: ${{ secrets.NOTIFY_EMAIL }}
-          PYTHONUNBUFFERED: "1"
-        shell: bash
-        run: python -u kv_backup.py ${{ inputs.kv_backup && '--force' || '' }}
 
       - name: Check ailgns.dev for tampering (foreign scripts, unknown addresses)
         if: always()
         continue-on-error: true
         env:
-          SMTP_USER: ${{ secrets.SMTP_USER }}
-          SMTP_PASS: ${{ secrets.SMTP_PASS }}
-          NOTIFY_EMAIL: ${{ secrets.NOTIFY_EMAIL }}
           PYTHONUNBUFFERED: "1"
         run: python -u site_guard.py
 
@@ -353,9 +305,6 @@ jobs:
         if: always()
         continue-on-error: true
         env:
-          SMTP_USER: ${{ secrets.SMTP_USER }}
-          SMTP_PASS: ${{ secrets.SMTP_PASS }}
-          NOTIFY_EMAIL: ${{ secrets.NOTIFY_EMAIL }}
           PYTHONUNBUFFERED: "1"
         run: python -u gas_alert.py
 

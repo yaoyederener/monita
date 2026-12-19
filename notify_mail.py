@@ -15,7 +15,10 @@ from email.utils import formataddr
 
 
 def send(subject, body, to=None):
-    """to：收件人列表；不填就发给 NOTIFY_EMAIL（再不填就发给自己）"""
+    """to：收件人列表；2026-12-19 站长指令：全面停用邮箱通知（仅显式设置 ENABLE_EMAIL_NOTIFY=1 时才发信）"""
+    if os.environ.get("ENABLE_EMAIL_NOTIFY") != "1":
+        print(f"（邮箱通知已停用，跳过发信）{subject}")
+        return False
     user, pwd = os.environ.get("SMTP_USER"), os.environ.get("SMTP_PASS")
     to = to or [os.environ.get("NOTIFY_EMAIL") or user]
     if not user or not pwd:

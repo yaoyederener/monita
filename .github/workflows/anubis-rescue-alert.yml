@@ -23,10 +23,6 @@ jobs:
     steps:
       - name: Check chain and notify
         env:
-          SMTP_USER: ${{ secrets.SMTP_USER }}
-          SMTP_PASS: ${{ secrets.SMTP_PASS }}
-          SMTP_HOST: ${{ secrets.SMTP_HOST }}
-          SMTP_PORT: ${{ secrets.SMTP_PORT }}
           GITHUB_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           TEST_MODE: "${{ github.event_name == 'push' }}"
@@ -147,44 +143,15 @@ jobs:
 
 
           def send_email(subject, body):
-              user = os.environ.get("SMTP_USER", "").strip()
-              password = os.environ.get("SMTP_PASS", "")
-              if not user or not password:
-                  raise RuntimeError("SMTP_USER / SMTP_PASS secrets are missing")
-              host = (os.environ.get("SMTP_HOST") or "smtp.qq.com").strip()
-              port = int(os.environ.get("SMTP_PORT") or "587")
-              to_addr = (os.environ.get("NOTIFY_EMAIL") or user).strip()
-
-              msg = EmailMessage()
-              msg["Subject"] = subject
-              msg["From"] = user
-              msg["To"] = to_addr
-              msg.set_content(body)
-
-              if port == 465:
-                  with smtplib.SMTP_SSL(
-                      host, port, timeout=30, context=ssl.create_default_context()
-                  ) as smtp:
-                      smtp.login(user, password)
-                      smtp.send_message(msg)
-              else:
-                  with smtplib.SMTP(host, port, timeout=30) as smtp:
-                      smtp.ehlo()
-                      smtp.starttls(context=ssl.create_default_context())
-                      smtp.ehlo()
-                      smtp.login(user, password)
-                      smtp.send_message(msg)
-              return to_addr
+              # 2026-12-19 站长指令：全面停用邮箱通知，仅保留 GitHub Issue 告警记录
+              print(f"email disabled by owner: {subject}")
+              return "disabled"
 
 
           def main():
               test_mode = os.environ.get("TEST_MODE", "").lower() == "true"
               if test_mode:
-                  to_addr = send_email(
-                      "[Anubis] GitHub Actions 邮件测试",
-                      "Anubis 救援通知：GitHub Actions 已能通过现有 SMTP Secret 发邮件。",
-                  )
-                  print(f"test email sent to {to_addr}")
+                  print("email notifications are disabled; skipping test email")
                   return 0
 
               gas = int(rpc("eth_getBalance", [SPONSOR, "latest"]), 16) / 1e18
@@ -228,18 +195,17 @@ jobs:
                   subject = "[Anubis] gas low + funds present"
               body = "\n".join(lines)
 
-              send_email(subject, body)
               ensure_label()
               github(
                   "POST",
                   "/issues",
                   {
                       "title": subject,
-                      "body": body + "\n\n邮件已发送。",
+                      "body": body + "\n\n（邮箱通知已停用，仅在 GitHub Issue 留档。）",
                       "labels": [LABEL],
                   },
               )
-              print("alert email sent and GitHub issue opened")
+              print("GitHub issue opened (email notifications disabled)")
               return 0
 
 

@@ -63,10 +63,16 @@ def bj_now():
 
 
 def digest(state, dry_run):
-    """每天发一次汇总邮件：发成功才清空，发失败下次再试"""
+    """每天发一次汇总邮件：2026-12-19 站长停用邮箱通知后直接清空待发队列避免状态堆积"""
     q = state.setdefault("mail", {"received": [], "split": [], "sent": ""})
     now = bj_now()
     today = time.strftime("%Y-%m-%d", now)
+    if os.environ.get("ENABLE_EMAIL_NOTIFY") != "1":
+        if not dry_run and (q.get("received") or q.get("split") or q.get("sent") != today):
+            q["received"] = []
+            q["split"] = []
+            q["sent"] = today
+        return
     if dry_run or now.tm_hour < MAIL_HOUR or q["sent"] == today:
         return
     stamp = f"截至北京时间 {now.tm_mon}月{now.tm_mday}日 {MAIL_HOUR}:00"
