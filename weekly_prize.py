@@ -219,6 +219,8 @@ def plan(sells, budget):
 
 
 def main():
+    print("周榜奖金已于 2026-12-21 停办并合并升级为统一奖池「幸运随机空投」，本脚本已停用")
+    return
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true")
     dry = ap.parse_args().dry_run

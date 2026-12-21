@@ -74,6 +74,8 @@ def paid_before(items, pool, seeds):
 
 
 def main():
+    print("创世域名签到分红已于 2026-12-21 停办，资金回收后将由统一奖池「幸运随机空投」接管")
+    return
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true")
     dry = ap.parse_args().dry_run
