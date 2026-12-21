@@ -182,6 +182,8 @@ def sells_under_cap(now_ts):
     """本站 OTC 上限价以内、还开着的 AiLGNS 卖单，从便宜到贵：[(单价, 单号, give_t, want_t, give_l)]"""
     w = rpc("anubis", "eth_call", [{"to": AIL_PAIR, "data": "0x0902f1ac"}, "latest"])[2:]
     r_ail, r_dai = int(w[:64], 16), int(w[64:128], 16)
+    if r_ail <= 0 or r_dai <= 0:
+        raise RuntimeError("AIL_PAIR 储备异常，暂停吃单")
     cap = r_dai * BUY_CAP / r_ail
     bk = http(BOOK)
     ws, frm = bk["orders"][2:], int(bk.get("from", 0))
@@ -194,7 +196,7 @@ def sells_under_cap(now_ts):
             break
         sell, is_open, expiry = int(o[1], 16) == 1, int(o[2], 16) == 1, int(o[3], 16)
         give_t, want_t, give_l = int(o[4], 16), int(o[5], 16), int(o[6], 16)
-        if sell and is_open and give_l > 0 and expiry > now_ts + 60 and give_t > 0 and want_t / give_t <= cap:
+        if sell and is_open and give_l > 0 and expiry > now_ts + 60 and give_t > 0 and want_t > 0 and want_t / give_t <= cap:
             out.append((want_t / give_t, frm + k, give_t, want_t, give_l))
     out.sort()
     return out, cap
